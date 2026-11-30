@@ -144,6 +144,22 @@ static bool setup_int3_trap(injector_t injector, drakvuf_trap_info_t* info, addr
     return drakvuf_add_trap(injector->drakvuf, &injector->bp);
 }
 
+/*
+ * Own the hijacked thread for the whole injection (drakvuf_insert_exclusive_injection): other subscribers keep
+ * observing it, but cannot change its registers or inject into it; with the active callback check enabled
+ * (--enable-active-callback-check) their breakpoint callbacks are not run in it at all. Removed when inject()
+ * returns, whatever the outcome.
+ */
+static void injector_register_thread(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    if (injector->injection_registered || !info->proc_data.tid)
+        return;
+    drakvuf_insert_exclusive_injection(drakvuf, info, injector);
+    injector->injection_registered = true;
+    injector->injection_reg_pid = info->proc_data.pid;
+    injector->injection_reg_tid = info->proc_data.tid;
+}
+
 static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     (void)drakvuf;
@@ -163,6 +179,10 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     if (injector->hijacked)
         return 0;
 
+    /* Another injection (inject_function_call) owns this thread right now: wait for a later access */
+    if (drakvuf_lookup_injection(drakvuf, info))
+        return 0;
+
     free_memtraps(injector);
 
     if (!setup_int3_trap(injector, info, info->regs->rip))
@@ -174,6 +194,9 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 
     if (!injector_set_hijacked(injector, info))
         return 0;
+
+    // The first injected call starts here on 32-bit guests: own the thread from now on (see injector_int3_cb)
+    injector_register_thread(drakvuf, injector, info);
 
     event_response_t event;
     switch (injector->method)
@@ -440,8 +463,21 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (!check_int3_trap(injector, info))
         return VMI_EVENT_RESPONSE_NONE;
 
+    /*
+     * Another injection (inject_function_call, e.g. a plugin injecting a call) owns this thread
+     * right now: do not hijack it in the middle of that, wait for a later hit.
+     */
+    if (!injector->injection_registered && drakvuf_lookup_injection(drakvuf, info))
+    {
+        PRINT_DEBUG("Thread %u is busy with another injection, waiting for a later hit\n",
+            info->proc_data.tid);
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     if (!injector_set_hijacked(injector, info))
         return 0;
+
+    injector_register_thread(drakvuf, injector, info);
 
     event_response_t event;
     switch (injector->method)
@@ -543,6 +579,15 @@ static bool inject(drakvuf_t drakvuf, injector_t injector)
 
     if (SIGDRAKVUFTIMEOUT == drakvuf_is_interrupted(drakvuf))
         injector->rc = INJECTOR_TIMEOUTED;
+
+    if (injector->injection_registered)
+    {
+        drakvuf_trap_info_t reg_info = { 0 };
+        reg_info.proc_data.pid = injector->injection_reg_pid;
+        reg_info.proc_data.tid = injector->injection_reg_tid;
+        drakvuf_remove_exclusive_injection(drakvuf, &reg_info, injector);
+        injector->injection_registered = false;
+    }
 
     free_memtraps(injector);
 

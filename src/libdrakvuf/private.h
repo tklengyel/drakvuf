@@ -277,6 +277,7 @@ struct drakvuf
     bool vmi_response_set_registers[MAX_DRAKVUF_VCPU];
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
+    GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
     bool enable_active_callback_check;
 };
 

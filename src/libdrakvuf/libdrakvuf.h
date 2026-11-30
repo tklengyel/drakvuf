@@ -814,6 +814,16 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+/*
+ * Exclusive injection (the sample's injector): the plugins keep observing the thread, but cannot change it
+ * while it is registered. owner identifies the injection's traps (their data). A callback of another trap in
+ * such a thread is "foreign": its register changes are
+ * dropped (SET_REGISTERS response, drakvuf_vmi_response_set_gpr_registers) and inject_function_call refuses;
+ * plugins that request page faults or inject by other means must check drakvuf_is_foreign_callback.
+ */
+void drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #define DRAKVUF_IPT_BRANCH_EN (1 << 0)
 #define DRAKVUF_IPT_TRACE_OS  (1 << 1)

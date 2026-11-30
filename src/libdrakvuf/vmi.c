@@ -473,13 +473,26 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
 /*
  * Call a breakpoint callback (real or simulated INT3). With the active callback check, only the injection's
- * own trap runs in a thread an injection owns.
+ * own trap runs in a thread an injection owns. In a thread of an exclusive injection (the sample's injector)
+ * other callbacks run, but their register changes are undone.
  */
 static event_response_t call_active_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     if ( !drakvuf_is_active_callback(drakvuf, trap_info) )
         return 0;
-    return trap_info->trap->cb(drakvuf, trap_info);
+    if ( !drakvuf_is_foreign_callback(drakvuf, trap_info) )
+        return trap_info->trap->cb(drakvuf, trap_info);
+
+    x86_registers_t saved = *trap_info->regs;
+    event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
+    if (rsp & VMI_EVENT_RESPONSE_SET_REGISTERS)
+    {
+        PRINT_DEBUG("[LIBDRAKVUF] %s: register changes dropped, the thread belongs to an injection\n",
+            trap_info->trap->name ?: "trap");
+        *trap_info->regs = saved;
+        rsp &= ~VMI_EVENT_RESPONSE_SET_REGISTERS;
+    }
+    return rsp;
 }
 
 /* This hits on the first access on a page, so not in singlestep yet */
@@ -2046,6 +2059,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remapped_gfns = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_remapped_gfn);
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     unsigned int i;
     /*
@@ -2307,7 +2321,10 @@ void close_vmi(drakvuf_t drakvuf)
     if (drakvuf->remove_traps)
         g_hash_table_destroy(drakvuf->remove_traps);
     if (drakvuf->injections_in_progress)
+    {
         g_hash_table_destroy(drakvuf->injections_in_progress);
+        g_hash_table_destroy(drakvuf->exclusive_injections); // created together
+    }
 
     drakvuf->debug = NULL;
     drakvuf->cpuid = NULL;
