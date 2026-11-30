@@ -462,6 +462,7 @@ int main(int argc, char** argv)
     addr_t kpgd = 0;
     auto terminated_processes = std::make_shared<std::unordered_map<vmi_pid_t, bool>>();
     plugins_options options = { .terminated_processes = terminated_processes };
+    options.procdump_on_finish = std::make_shared<vmi_pid_t>(0);
     bool disabled_all = false; // Used to disable all plugin once
     std::vector<const char*> args;
     bool terminate = false;
@@ -1220,7 +1221,7 @@ int main(int argc, char** argv)
         clear_interrupt();
     }
     if (procdump_on_finish)
-        options.procdump_on_finish = injected_pid;
+        *options.procdump_on_finish = injected_pid;
 
     PRINT_DEBUG("Enabling context based interception.\n");
 
