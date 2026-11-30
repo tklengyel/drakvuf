@@ -929,5 +929,7 @@ void injector_exitthread_on_win(drakvuf_t drakvuf,
     inject(drakvuf, injector);
     PRINT_DEBUG("Finished with termination. Ret: %i.\n", injector->rc);
 
+    // e.g. after a timeout: the trap must not outlive the injector
+    remove_exit_wait_trap(injector);
     free_injector(injector);
 }
