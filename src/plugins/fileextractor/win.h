@@ -183,6 +183,7 @@ private:
 
     /* Hook handlers */
     event_response_t setinformation_cb(drakvuf_t, drakvuf_trap_info_t*);
+    event_response_t writefile_hook_cb(drakvuf_t, drakvuf_trap_info_t*);
     event_response_t writefile_cb(drakvuf_t, drakvuf_trap_info_t*);
     event_response_t writefile_ret_cb(drakvuf_t, drakvuf_trap_info_t*);
     void writefile_cb_impl(drakvuf_t, drakvuf_trap_info_t*, task_t&, uint64_t, uint64_t);

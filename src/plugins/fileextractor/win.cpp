@@ -133,6 +133,10 @@ using namespace fileextractor_ns;
 event_response_t win_fileextractor::openfile_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
+    // The thread belongs to the sample's injector: no tasks and no injected calls in it
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     if (this->is_stopping())
         return VMI_EVENT_RESPONSE_NONE;
 
@@ -152,6 +156,10 @@ event_response_t win_fileextractor::openfile_cb(drakvuf_t drakvuf,
 event_response_t win_fileextractor::createfile_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
+    // The thread belongs to the sample's injector: no tasks and no injected calls in it
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     if (this->is_stopping())
         return VMI_EVENT_RESPONSE_NONE;
 
@@ -377,6 +385,15 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
  * );
  */
 
+/* NtWriteFile: the injector writes files (--write-file) in a thread it owns: no tasks and no injected calls there */
+event_response_t win_fileextractor::writefile_hook_cb(drakvuf_t,
+    drakvuf_trap_info_t* info)
+{
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+    return writefile_cb(drakvuf, info);
+}
+
 event_response_t win_fileextractor::writefile_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
@@ -544,6 +561,10 @@ event_response_t win_fileextractor::writefile_ret_cb(drakvuf_t drakvuf,
 event_response_t win_fileextractor::createsection_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
+    // The thread belongs to the sample's injector: no tasks and no injected calls in it
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     if (this->is_stopping())
         return VMI_EVENT_RESPONSE_NONE;
 
@@ -2084,6 +2105,10 @@ task_t* win_fileextractor::get_task_for_eof(vmi_instance_t vmi,
 
 task_t* win_fileextractor::setinformation_cb_get_task(drakvuf_trap_info_t* info)
 {
+    // The thread belongs to the sample's injector: no tasks and no injected calls in it
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return nullptr;
+
     vmi_lock_guard vmi(drakvuf);
 
     // checking the call context
@@ -2299,7 +2324,7 @@ win_fileextractor::win_fileextractor(drakvuf_t drakvuf,
     }
 
     this->setinformation_hook = createSyscallHook("NtSetInformationFile", &win_fileextractor::setinformation_cb);
-    this->writefile_hook = createSyscallHook("NtWriteFile", &win_fileextractor::writefile_cb);
+    this->writefile_hook = createSyscallHook("NtWriteFile", &win_fileextractor::writefile_hook_cb);
     this->close_hook = createSyscallHook("NtClose", &win_fileextractor::close_cb);
     this->createsection_hook = createSyscallHook("ZwCreateSection", &win_fileextractor::createsection_cb);
     this->createfile_hook = createSyscallHook("NtCreateFile", &win_fileextractor::createfile_cb);
