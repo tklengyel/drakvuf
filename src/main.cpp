@@ -140,6 +140,20 @@ static void clear_interrupt()
     close_handler(0); // clear
 }
 
+/* --exit-injection-thread: a timeout only means the helper thread did not exit in time, the analysis goes on */
+static void exit_injection_thread_if_requested(bool requested, vmi_pid_t injection_pid, uint32_t injection_thread,
+    int injection_timeout)
+{
+    if (!requested)
+        return;
+    drakvuf->exit_thread(injection_pid, injection_thread, injection_timeout);
+    if (is_interrupted == SIGDRAKVUFTIMEOUT)
+    {
+        fprintf(stderr, "Warning: exiting the injection thread timed out\n");
+        clear_interrupt();
+    }
+}
+
 static inline bool disable_plugin(char* _optarg, bool* plugin_list)
 {
     for (int i=0; i<__DRAKVUF_PLUGIN_LIST_MAX; i++)
@@ -1199,8 +1213,7 @@ int main(int argc, char** argv)
                 return drakvuf_exit_code_t::INJECTION_TIMEOUT;
         }
 
-        if (exit_injection_thread)
-            drakvuf->exit_thread(injection_pid, injection_thread);
+        exit_injection_thread_if_requested(exit_injection_thread, injection_pid, injection_thread, injection_timeout);
 
         if (is_interrupted)
             return drakvuf_exit_code_t::SUCCESS;
