@@ -2123,8 +2123,8 @@ void win_procdump2::start_dump_processes_on_stop()
     // On first stop call we collect PIDs for dump
 
     std::vector<vmi_pid_t> pids;
-    if (dump_process_on_finish)
-        pids.push_back(dump_process_on_finish);
+    if (dump_process_on_finish && *dump_process_on_finish)
+        pids.push_back(*dump_process_on_finish);
     if (dump_new_processes_on_finish)
     {
         auto running_processes_on_finish = get_running_processes();

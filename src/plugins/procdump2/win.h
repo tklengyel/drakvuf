@@ -128,7 +128,7 @@ private:
     uint32_t                                             timeout{0};
     // TODO Use `std::filesystem::path`
     std::string const                                    procdump_dir;
-    vmi_pid_t const                                      dump_process_on_finish;
+    std::shared_ptr<const vmi_pid_t> const               dump_process_on_finish;
     bool const                                           dump_new_processes_on_finish;
     dump_compression_t const                             dump_compression;
 
