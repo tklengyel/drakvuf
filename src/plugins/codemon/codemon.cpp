@@ -1047,6 +1047,10 @@ event_response_t codemon::ki_system_service_handler_cb(drakvuf_t drakvuf, drakvu
         return VMI_EVENT_RESPONSE_NONE;
     }
 
+    // The thread belongs to the sample's injector (it took the thread after our page fault): leave it alone
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     // emulate `ret` instruction
     addr_t saved_rip = drakvuf_get_function_return_address(drakvuf, info);
     if (!saved_rip)

@@ -820,6 +820,8 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
  * such a thread is "foreign": its register changes are
  * dropped (SET_REGISTERS response, drakvuf_vmi_response_set_gpr_registers) and inject_function_call refuses;
  * plugins that request page faults or inject by other means must check drakvuf_is_foreign_callback.
+ * Every plugin that changes a thread checks it first: a refused change is reported on stderr, and aborts
+ * debug builds.
  */
 void drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);

@@ -166,6 +166,13 @@ struct bitfield
 };
 typedef struct bitfield* bitfield_t;
 
+/*
+ * A callback in a thread owned by an exclusive injection tried to change it (registers): the change is refused.
+ * A plugin must check drakvuf_is_foreign_callback before changing the thread, so this is a plugin bug: a warning
+ * in release builds (the analysis goes on), abort in debug builds (DRAKVUF_DEBUG) to make tests catch it.
+ */
+void drakvuf_foreign_change_refused(drakvuf_trap_info_t* info, const char* what);
+
 struct drakvuf
 {
     char* dom_name;

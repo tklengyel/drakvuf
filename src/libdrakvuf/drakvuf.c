@@ -1201,7 +1201,7 @@ bool drakvuf_vmi_response_set_gpr_registers(
     if (drakvuf_is_foreign_callback(drakvuf, info))
     {
         // The thread belongs to an exclusive injection (the sample's injector): no other changes
-        PRINT_DEBUG("[LIBDRAKVUF] [%ld] Not setting registers in a thread owned by an injection\n", info->event_uid);
+        drakvuf_foreign_change_refused(info, "drakvuf_vmi_response_set_gpr_registers");
         res = false;
     }
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
@@ -1324,6 +1324,16 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     }
 
     drakvuf_release_vmi(drakvuf);
+}
+
+void drakvuf_foreign_change_refused(drakvuf_trap_info_t* info, const char* what)
+{
+    fprintf(stderr, "[LIBDRAKVUF] trap %s: %s refused, the thread (PID %d, TID %u) belongs to an injection;"
+        " the plugin must check drakvuf_is_foreign_callback\n",
+        info->trap->name ?: "?", what, info->proc_data.pid, info->proc_data.tid);
+#ifdef DRAKVUF_DEBUG
+    abort();
+#endif
 }
 
 bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)

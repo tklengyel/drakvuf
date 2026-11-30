@@ -964,6 +964,10 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     filedelete* f = (filedelete*)info->trap->data;
     uint64_t fo_flags = 0;
 
+    // The thread belongs to the sample's injector: no injected calls in it (the caller saves the file without them)
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return START_READFILE_ERROR;
+
     if ( 0 == info->attached_proc_data.base_addr )
     {
         PRINT_DEBUG("[FILEDELETE2] Failed to get process base on vCPU 0x%d\n",

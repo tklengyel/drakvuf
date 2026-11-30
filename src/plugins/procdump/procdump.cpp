@@ -851,6 +851,10 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
         return VMI_EVENT_RESPONSE_NONE;
     }
 
+    // The thread belongs to the sample's injector: no injected calls in it
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     uint32_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
 
     // If current process terminates other one we should not dump current

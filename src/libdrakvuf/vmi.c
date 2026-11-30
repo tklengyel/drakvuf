@@ -487,8 +487,7 @@ static event_response_t call_active_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info
     event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
     if (rsp & VMI_EVENT_RESPONSE_SET_REGISTERS)
     {
-        PRINT_DEBUG("[LIBDRAKVUF] %s: register changes dropped, the thread belongs to an injection\n",
-            trap_info->trap->name ?: "trap");
+        drakvuf_foreign_change_refused(trap_info, "SET_REGISTERS response");
         *trap_info->regs = saved;
         rsp &= ~VMI_EVENT_RESPONSE_SET_REGISTERS;
     }
