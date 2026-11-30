@@ -863,6 +863,14 @@ event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     return VMI_EVENT_RESPONSE_NONE;
 }
 
+/* a page fault in this thread, unless it belongs to the sample's injector */
+static status_t request_page_fault(drakvuf_t drakvuf, vmi_instance_t vmi, drakvuf_trap_info_t* info, addr_t va)
+{
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_FAILURE;
+    return vmi_request_page_fault(vmi, info->vcpu, va, 0);
+}
+
 /**
  * This method is called when the mmAccessFault handler returns, right before the actual code execution continues.
  * It is used to grab the physical address, that got assigned to the virtual
@@ -906,7 +914,7 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
                 }
 
                 // this is our first try, so we page fault
-                if (vmi_request_page_fault(vmi, trap_info->vcpu, params->page_va, 0) == VMI_SUCCESS)
+                if (request_page_fault(drakvuf, vmi, trap_info, params->page_va) == VMI_SUCCESS)
                 {
                     PRINT_DEBUG("[CODEMON] Failed to request page, performing page fault for CR3=0x%lx, Addr=0x%lx\n", trap_info->regs->cr3, params->page_va);
                     this->pf_in_progress.insert(std::make_pair(params->target_pid, params->target_tid));

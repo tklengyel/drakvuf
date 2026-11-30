@@ -481,6 +481,10 @@ static event_response_t perform_hooking(drakvuf_t drakvuf, drakvuf_trap_info* in
     if (!plugin->is_target_process(drakvuf, get_proc_data(drakvuf, info)))
         return VMI_EVENT_RESPONSE_NONE;
 
+    // The thread belongs to the sample's injector: no page faults or injections in it, hook on a later call
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
     bool was_hooked = dll_meta->v.is_hooked;
 
     event_response_t ret;
