@@ -273,6 +273,7 @@ addr_t win_get_syscall_retaddr(drakvuf_t drakvuf, drakvuf_trap_info_t* info, pri
 /* [KiSystemServiceCopyEnd, KiSystemServiceExit): where a function called by the syscall dispatcher returns */
 static bool win_syscall_return_range(drakvuf_t drakvuf, addr_t* lo, addr_t* hi)
 {
+    // Resolved once, at first use
     if (!drakvuf->syscall_return_range_resolved)
     {
         drakvuf->syscall_return_range_resolved = true;
@@ -289,18 +290,7 @@ static bool win_syscall_return_range(drakvuf_t drakvuf, addr_t* lo, addr_t* hi)
     return *hi > *lo;
 }
 
-/*
- * A function entered straight from the syscall dispatcher by a user-mode caller: return the user-mode
- * return address (after the syscall instruction in the ntdll stub) and the user RSP there.
- *
- * Its return address must be in the dispatcher's return path and PreviousMode must be UserMode: a Zw*
- * call made by kernel code while it serves a user syscall goes through KiServiceInternal, which sets
- * PreviousMode to KernelMode, and returns into the same path (the trap frame at the top of the stack still
- * belongs to the outer user syscall, so its CS alone would say "user"). Such a nested call also runs
- * deeper on the stack (RspBase - RSP is 0x198 or 0x208 for user-mode calls and at least 0x458 for nested
- * ones on Windows 10 22H2), so the distance is checked first as a cheap filter. The trap frame (RIP, CS,
- * RFLAGS, RSP, SS at RspBase - 0x28) gives the user RIP and RSP in one read.
- */
+/* The user-mode return address and RSP of a function called by the syscall dispatcher for user mode */
 bool win_get_syscall_return_point(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* ret_addr, addr_t* ret_rsp)
 {
     const addr_t max_user_frame_distance = 0x300;
@@ -310,6 +300,7 @@ bool win_get_syscall_return_point(drakvuf_t drakvuf, drakvuf_trap_info_t* info, 
     if (!win_syscall_return_range(drakvuf, &lo, &hi))
         return false;
 
+    // The function must return into the dispatcher's return path
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
         .dtb = info->regs->cr3,
@@ -318,20 +309,26 @@ bool win_get_syscall_return_point(drakvuf_t drakvuf, drakvuf_trap_info_t* info, 
     if (VMI_SUCCESS != vmi_read_addr(vmi, &ctx, &kret) || kret < lo || kret >= hi)
         return false;
 
+    // Cheap filter: a user-mode call runs right below the user trap frame at RspBase (0x198 or 0x208 bytes
+    // on Windows 10 22H2), a Zw* call nested in another syscall at least 0x458 bytes deeper
     addr_t rspbase = win_get_rspbase(drakvuf, info);
     if (!rspbase || rspbase < info->regs->rsp || rspbase - info->regs->rsp > max_user_frame_distance)
         return false;
 
+    // A nested Zw* call returns into the same path, but KiServiceInternal set PreviousMode to KernelMode
+    // (the trap frame still belongs to the outer user syscall, so its CS alone would say "user")
     privilege_mode_t mode = MAXIMUM_MODE;
     if (!win_get_current_thread_previous_mode(drakvuf, info, &mode) || mode != USER_MODE)
         return false;
 
+    // The user trap frame (RIP, CS, RFLAGS, RSP, SS at RspBase - 0x28) gives the user RIP and RSP
     uint64_t frame[5] = { 0 }; // rip, cs, rflags, rsp, ss
     size_t read = 0;
     if (VMI_SUCCESS != vmi_read_va(vmi, rspbase - sizeof(frame), 0, sizeof(frame), frame, &read) ||
         read != sizeof(frame))
         return false;
 
+    // CS must be a user-mode selector
     if ((frame[1] & 3) != 3 || !frame[0] || !frame[3])
         return false;
 

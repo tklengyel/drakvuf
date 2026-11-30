@@ -168,11 +168,8 @@ auto ReturnHook::create(drakvuf_t drakvuf, drakvuf_trap_info* info, cb_wrapper_t
         return {};
     }
 
-    /*
-     * syscall_user_return: a function entered straight from a user-mode syscall gets its return hook on
-     * the user-mode return address. For callers whose return callback does not depend on running in
-     * kernel context (it runs after the syscall returned).
-     */
+    // syscall_user_return: for a function entered from a user-mode syscall, hook the user-mode return
+    // address instead (the callback then runs after the syscall returned, not in kernel context)
     addr_t user_rsp = 0;
     bool user_mode_return = syscall_user_return &&
         drakvuf_get_syscall_return_point(drakvuf, info, &ret_addr, &user_rsp);
@@ -210,6 +207,7 @@ auto ReturnHook::create(drakvuf_t drakvuf, drakvuf_trap_info* info, cb_wrapper_t
     hook->params_->hook_ = hook.get();
     hook->trap_->data = static_cast<void*>(hook->params_.get());
     hook->params_->setResultCallParams(drakvuf, info);
+    // The return check compares RSP: at the user-mode return it is the user RSP
     if (user_mode_return)
         hook->params_->target_rsp = user_rsp;
 

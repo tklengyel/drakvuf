@@ -346,11 +346,8 @@ struct breakpoint_by_dtb_searcher
 
 struct breakpoint_by_pid_searcher
 {
-    /*
-     * syscall_user_return: a function entered straight from a user-mode syscall gets its return breakpoint
-     * on the user-mode return address. Only for return callbacks that do not depend on running in kernel
-     * context (they run after the syscall returned).
-     */
+    // syscall_user_return: put the return breakpoint on the user-mode return address of a function
+    // entered from a user-mode syscall (for callbacks that need no kernel context)
     explicit breakpoint_by_pid_searcher(bool syscall_user_return = false)
         : syscall_user_return(syscall_user_return)
     {}
@@ -456,13 +453,14 @@ inline drakvuf_trap_t* breakpoint_by_pid_searcher::operator()(drakvuf_t drakvuf,
         if (!ret_addr)
             return nullptr;
 
+        // Prefer the user-mode return address if requested and the function was entered from user mode
         addr_t user_rsp = 0;
         bool user_mode = syscall_user_return && drakvuf_get_syscall_return_point(drakvuf, info, &ret_addr, &user_rsp);
 
         trap->type = BREAKPOINT;
         if (user_mode)
         {
-            // a user-mode address: translate it in the calling process
+            // A user-mode address: translate it in the calling process, verify the return by the user RSP
             trap->breakpoint.lookup_type = LOOKUP_DTB;
             trap->breakpoint.dtb = info->regs->cr3;
             auto data = static_cast<plugin_data*>(trap->data);
