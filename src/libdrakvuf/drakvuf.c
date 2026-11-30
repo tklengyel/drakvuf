@@ -1245,45 +1245,37 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return res;
 }
 
+/* A thread's key in the injection table: its own process (not the one it is attached to) and its id */
+static gpointer injection_key(drakvuf_trap_info_t* info)
+{
+    uint64_t pid = info->proc_data.pid;
+    uint64_t tid = info->proc_data.tid;
+    return GSIZE_TO_POINTER(pid << 32 | tid);
+}
+
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    uint64_t pid = info->attached_proc_data.pid;
-    uint64_t tid = info->attached_proc_data.tid;
-    gpointer key = GSIZE_TO_POINTER(pid << 32 | tid);
-
     drakvuf_lock_and_get_vmi(drakvuf);
-
-    gpointer value = g_hash_table_lookup(drakvuf->injections_in_progress, key);
-
+    gpointer value = g_hash_table_lookup(drakvuf->injections_in_progress, injection_key(info));
     drakvuf_release_vmi(drakvuf);
-
     return value;
 }
 
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    uint64_t pid = info->attached_proc_data.pid;
-    uint64_t tid = info->attached_proc_data.tid;
-    gpointer key = GSIZE_TO_POINTER(pid << 32 | tid);
-
     drakvuf_lock_and_get_vmi(drakvuf);
-
-    g_assert(g_hash_table_insert(drakvuf->injections_in_progress, key, info->trap));
-
+    g_assert(g_hash_table_insert(drakvuf->injections_in_progress, injection_key(info), info->trap));
     drakvuf_release_vmi(drakvuf);
 }
 
 void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    uint64_t pid = info->attached_proc_data.pid;
-    uint64_t tid = info->attached_proc_data.tid;
-    gpointer key = GSIZE_TO_POINTER(pid << 32 | tid);
-
     drakvuf_lock_and_get_vmi(drakvuf);
 
+    // Only the owner removes the entry
     if (drakvuf_lookup_injection(drakvuf, info) == info->trap)
     {
-        if (!g_hash_table_remove(drakvuf->injections_in_progress, key))
+        if (!g_hash_table_remove(drakvuf->injections_in_progress, injection_key(info)))
             PRINT_DEBUG("drakvuf_remove_injection: failed to remove from hash table\n");
     }
 
