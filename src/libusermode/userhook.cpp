@@ -269,10 +269,11 @@ static dll_t* get_pending_dll(drakvuf_t drakvuf, drakvuf_trap_info* info, userho
 static bool is_already_hooked(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, const mmvad_info_t* mmvad)
 {
     proc_data_t proc_data = get_proc_data(drakvuf, info);
+    // Any entry: an entry left pending by another thread (e.g. the injector's) must not hide a hooked one
     if (auto it = plugin->loaded_dlls.find(proc_data.pid); it != plugin->loaded_dlls.end())
         for (auto const& dll_meta : it->second)
-            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12)
-                return dll_meta.v.is_hooked;
+            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12 && dll_meta.v.is_hooked)
+                return true;
     return false;
 }
 
@@ -572,6 +573,10 @@ static bool find_ntdll_mmvad_visitor(drakvuf_t drakvuf, mmvad_info_t* mmvad, voi
 
 static void try_hook_ntdll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, userhook* plugin)
 {
+    // The thread belongs to the sample's injector: it cannot hook, so it leaves ntdll to the other threads
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+        return;
+
     auto proc_data = get_proc_data(drakvuf, info);
 
     // A bounded number of retries covers the race where ntdll.dll's VAD is
