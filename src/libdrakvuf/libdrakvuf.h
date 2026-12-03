@@ -866,6 +866,15 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
  */
 bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 #ifdef LIBDRAKVUF_INTERNAL
+/*
+ * A plugin's chain of changes in a thread (consecutive injected calls, a page fault until it is retried) holds the
+ * thread between its steps for DRAKVUF_THREAD_HOLD_USEC after the last one: an exclusive injection (the sample's
+ * injector) does not take it meanwhile, and takes it once the hold expires (it has priority: it never waits longer).
+ * libdrakvuf and libinjector set the holds themselves; plugins do nothing.
+ */
+#define DRAKVUF_THREAD_HOLD_USEC (G_USEC_PER_SEC / 2)
+void drakvuf_hold_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 /* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
 bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 #endif

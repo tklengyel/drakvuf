@@ -800,7 +800,11 @@ drakvuf_mutate_status_t inject_setup_stack(
     if (thread_busy(drakvuf, info) || drakvuf_registers_busy(drakvuf, info))
         res = DRAKVUF_MUTATE_BUSY;
     else if (setup_stack_marked(drakvuf, regs, args, nb_args, NULL))
+    {
+        // The plugin's own call runs outside the injection table: hold the thread for it
+        drakvuf_hold_thread(drakvuf, info);
         res = DRAKVUF_MUTATE_OK;
+    }
     drakvuf_release_vmi(drakvuf);
     return res;
 }

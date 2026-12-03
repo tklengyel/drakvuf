@@ -288,6 +288,9 @@ struct drakvuf
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
+    GHashTable* thread_holds;           // key: <pid:tid>, value: until when (monotonic us) a plugin's chain holds it
+    gint64 exclusive_wait_since;        // the exclusive injection's first attempt on a held thread (0: none)
+    gpointer exclusive_wait_key;        // ... and that thread
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
     bool enable_active_callback_check;
