@@ -443,7 +443,7 @@ union thread_context
     struct context_x86 ctx_86;
     struct context_x64 ctx_64;
 
-    void set(bool is32bit, x86_registers_t* regs)
+    void set(bool is32bit, const x86_registers_t* regs)
     {
         if (is32bit)
         {

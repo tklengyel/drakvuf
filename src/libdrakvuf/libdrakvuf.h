@@ -228,7 +228,12 @@ typedef struct drakvuf_trap_info
     proc_data_t proc_data ; /* Current owning process data */
     proc_data_t attached_proc_data ; /* Current attached process data */
     addr_t trap_pa;
+#ifdef LIBDRAKVUF_INTERNAL
     x86_registers_t* regs;
+#else
+    /* Read-only for plugins: registers change only through drakvuf_set_registers (a copy, changed and passed there) */
+    const x86_registers_t* regs;
+#endif
     drakvuf_trap_t* trap;
     uint64_t event_uid; /* Unique sequential event identifier */
     union
@@ -829,9 +834,9 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src
 /*
  * Change the general purpose registers (and rip) of the callback's vCPU. The change is applied when the event
  * returns, once per vCPU and event; the rest of the callback sees it in info->regs, the other callbacks of the event
- * see the registers as they were. This is the only way a trap callback changes registers: changing info->regs
- * without calling this aborts DRAKVUF, and the value a callback returns is ignored (returning anything but
- * VMI_EVENT_RESPONSE_NONE is deprecated and only leaves a debug message).
+ * see the registers as they were. This is the only way a trap callback changes registers: info->regs is read-only
+ * for plugins (they change a copy and pass it here), and the value a callback returns is ignored (returning anything
+ * but VMI_EVENT_RESPONSE_NONE is deprecated and only leaves a debug message).
  * BUSY: refused, nothing changes (a foreign callback: the thread belongs to an injection; or another callback of
  * this event changes the registers already). The refusals are counted and summed up when DRAKVUF exits.
  * A change made in the event that ends the loop (drakvuf_interrupt, e.g. the injector's last step) is in place when
