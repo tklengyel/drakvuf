@@ -300,7 +300,7 @@ void free_all(dump_metadata_struct* dump_metadata)
  * @param dump_metadata containing the dump size and the dump file path
  * @return if the dump was successful or not
  */
-bool dump_memory_region(vmi_instance_t vmi, codemon* plugin, access_context_t* ctx, dump_metadata_struct* dump_metadata)
+bool dump_memory_region(drakvuf_t drakvuf, codemon* plugin, access_context_t* ctx, dump_metadata_struct* dump_metadata)
 {
     bool dump_success = false;
 
@@ -333,7 +333,7 @@ bool dump_memory_region(vmi_instance_t vmi, codemon* plugin, access_context_t* c
         goto error;
     }
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, ctx, num_pages, access_ptrs))
     {
         PRINT_DEBUG("[CODEMON] Failed mmap guest\n");
         goto error;
@@ -426,7 +426,7 @@ bool set_dump_paths(const char* dump_dir, dump_metadata_struct* dump_metadata)
  * @param ctx the memory access context
  * @param dump_metadata containing the dump size and the dump file path
  */
-void get_sha256_memory(vmi_instance_t vmi, access_context_t* ctx, dump_metadata_struct* dump_metadata)
+void get_sha256_memory(drakvuf_t drakvuf, access_context_t* ctx, dump_metadata_struct* dump_metadata)
 {
     void** access_ptrs = nullptr;
 
@@ -460,7 +460,7 @@ void get_sha256_memory(vmi_instance_t vmi, access_context_t* ctx, dump_metadata_
         goto error;
     }
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, ctx, num_pages, access_ptrs))
     {
         PRINT_DEBUG("[CODEMON] Failed mmap guest\n");
         goto error;
@@ -658,7 +658,7 @@ bool codemon::analyse_memory(const drakvuf_trap_info_t* trap_info, dump_metadata
 
     //get the hash
     //    The checksum of the current analyzed memory (vad or page)
-    get_sha256_memory(vmi, &ctx_memory_dump, dump_metadata);
+    get_sha256_memory(drakvuf, &ctx_memory_dump, dump_metadata);
     if (dump_metadata->sha256sum == nullptr)
     {
         PRINT_DEBUG("[CODEMON] Could not get SHA256 of dumpfile\n");
@@ -724,7 +724,7 @@ bool codemon::analyse_memory(const drakvuf_trap_info_t* trap_info, dump_metadata
         //   future if the identical memory would be dumped again
 
         //If the dump fails
-        if (!dump_memory_region(vmi, this, &ctx_memory_dump, dump_metadata))
+        if (!dump_memory_region(drakvuf, this, &ctx_memory_dump, dump_metadata))
         {
             PRINT_DEBUG("[CODEMON] Could not dump memory\n");
             if (dump_metadata->dump_file)

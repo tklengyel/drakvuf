@@ -103,6 +103,7 @@
  ***************************************************************************/
 
 #include <glib.h>
+#include <sys/mman.h>
 #include <json-c/json.h>
 #include "../xen_helper/xen_helper.h"
 
@@ -1399,6 +1400,53 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
         res = DRAKVUF_MUTATE_FAILED;
     drakvuf_release_vmi(drakvuf);
     return res;
+}
+
+/* A plugin wrote without its callback's info inside a callback: the write cannot be checked */
+static void write_without_info(drakvuf_t drakvuf, const char* what)
+{
+    if (!drakvuf->in_callback)
+        return;
+    fprintf(stderr, "[LIBDRAKVUF] FATAL: %s called inside a trap callback without the callback's info:"
+        " plugins must pass it, so that libdrakvuf can check who owns the thread\n", what);
+    abort();
+}
+
+drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
+    size_t count, const void* buf)
+{
+    if (!info)
+        write_without_info(drakvuf, "drakvuf_write");
+    else if (drakvuf_is_foreign_callback(drakvuf, info))
+    {
+        drakvuf_foreign_change_refused(info, "memory write");
+        return DRAKVUF_MUTATE_BUSY;
+    }
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    status_t rc = vmi_write(vmi, ctx, count, (void*)buf, NULL);
+    drakvuf_release_vmi(drakvuf);
+    return rc == VMI_SUCCESS ? DRAKVUF_MUTATE_OK : DRAKVUF_MUTATE_FAILED;
+}
+
+drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_info_t* info, reg_t reg, uint64_t value)
+{
+    if (drakvuf_is_foreign_callback(drakvuf, info))
+    {
+        drakvuf_foreign_change_refused(info, "vCPU register write");
+        return DRAKVUF_MUTATE_BUSY;
+    }
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    status_t rc = vmi_set_vcpureg(vmi, value, reg, info->vcpu);
+    drakvuf_release_vmi(drakvuf);
+    return rc == VMI_SUCCESS ? DRAKVUF_MUTATE_OK : DRAKVUF_MUTATE_FAILED;
+}
+
+status_t drakvuf_mmap_guest_ro(drakvuf_t drakvuf, const access_context_t* ctx, size_t num_pages, void** access_ptrs)
+{
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    status_t rc = vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs);
+    drakvuf_release_vmi(drakvuf);
+    return rc;
 }
 
 static bool is_valid_vcpu(drakvuf_t drakvuf, unsigned int vcpu)

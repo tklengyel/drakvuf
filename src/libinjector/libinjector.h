@@ -303,4 +303,9 @@ const char* injection_method_name(injection_method_t method);
 }
 #endif
 
+/* These write the guest's stack without knowing the callback: plugins use inject_setup_stack (see libdrakvuf.h) */
+#ifndef LIBDRAKVUF_INTERNAL
+#pragma GCC poison setup_stack setup_stack_locked place_array_on_addr_64 place_array_on_addr_32 place_string_on_stack
+#endif
+
 #endif // LIBINJECTOR_H

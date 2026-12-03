@@ -113,6 +113,8 @@ c_sources = drakvuf.c json-profile.c json-util.c os.c vmi.c helper.c \
             linux.c linux-processes.c linux-exports.c
 
 AM_CPPFLAGS = -I$(top_srcdir)
+# may use the LibVMI calls that libdrakvuf.h poisons for plugins
+AM_CPPFLAGS += -DLIBDRAKVUF_INTERNAL
 AM_CPPFLAGS += $(CPPFLAGS)
 AM_CPPFLAGS += $(VMI_CFLAGS)
 AM_CPPFLAGS += $(GLIB_CFLAGS)

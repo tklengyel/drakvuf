@@ -129,7 +129,7 @@ event_response_t hidevm::NtClose_cb(drakvuf_t, drakvuf_trap_info_t* info)
         uint64_t Handle = drakvuf_get_function_argument(drakvuf, info, 1);
         if (Handle == this->FakeWmiGuidHandle)
         {
-            if (VMI_FAILURE == vmi_set_vcpureg(vmi, 0, RCX, info->vcpu))
+            if (drakvuf_set_vcpu_reg(drakvuf, info, RCX, 0) != DRAKVUF_MUTATE_OK)
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint on NtClose: Failed to set RCX to 0\n");
             }
@@ -162,9 +162,9 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                     .addr = this->addr_WmiKmRequestOpenBlock_Handle
                 );
                 // Set fake handle value of WmiGuid
-                if (VMI_SUCCESS == vmi_write_64(vmi, &ctx, &this->FakeWmiGuidHandle))
+                if (drakvuf_write(drakvuf, info, &ctx, sizeof(this->FakeWmiGuidHandle), &this->FakeWmiGuidHandle) == DRAKVUF_MUTATE_OK)
                 {
-                    if (VMI_SUCCESS == vmi_set_vcpureg(vmi, STATUS_SUCCESS, RAX, info->vcpu))
+                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
                     {
                         this->stage = STAGE_WMI_QUERY_GUID_INFORMATION;
                     }
@@ -191,14 +191,14 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
             );
 
             uint64_t InputBuffer_Status = 0;
-            if (VMI_SUCCESS == vmi_write_64(vmi, &ctx, &InputBuffer_Status))
+            if (drakvuf_write(drakvuf, info, &ctx, sizeof(InputBuffer_Status), &InputBuffer_Status) == DRAKVUF_MUTATE_OK)
             {
                 ctx.addr = this->addr_IoStatusBlock_Information;
                 uint64_t IoStatusBlock_Information = 0x10;
                 // IoStatusBlock.Information on return from NtDeviceIoControlFile with IOCTL_WMI_QUERY_GUID_INFORMATION should contain 0x10
-                if (VMI_SUCCESS == vmi_write_64(vmi, &ctx, &IoStatusBlock_Information))
+                if (drakvuf_write(drakvuf, info, &ctx, sizeof(IoStatusBlock_Information), &IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
                 {
-                    if (VMI_SUCCESS == vmi_set_vcpureg(vmi, STATUS_SUCCESS, RAX, info->vcpu))
+                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
                     {
                         this->stage = STAGE_WMI_QUERY_ALL_DATA;
                     }
@@ -239,24 +239,24 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                 );
                 // Prepare data on first return from NtDeviceIoControlFile with IOCTL_WMI_QUERY_ALL_DATA
                 out_WmiKmQueryData_Length = 0x38;
-                if (VMI_SUCCESS == vmi_write_32(vmi, &ctx, &out_WmiKmQueryData_Length))
+                if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Length), &out_WmiKmQueryData_Length) == DRAKVUF_MUTATE_OK)
                 {
                     ctx.addr = this->addr_InputBuffer + WmiKmQueryData_Guid;
-                    if (VMI_SUCCESS == vmi_write(vmi, &ctx, sizeof(binThermalZoneGuid), (void*)binThermalZoneGuid, nullptr))
+                    if (drakvuf_write(drakvuf, info, &ctx, sizeof(binThermalZoneGuid), (void*)binThermalZoneGuid) == DRAKVUF_MUTATE_OK)
                     {
                         ctx.addr = this->addr_InputBuffer + WmiKmQueryData_Flags;
                         out_WmiKmQueryData_Flags = 0x20;
-                        if (VMI_SUCCESS == vmi_write_32(vmi, &ctx, &out_WmiKmQueryData_Flags))
+                        if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Flags), &out_WmiKmQueryData_Flags) == DRAKVUF_MUTATE_OK)
                         {
                             ctx.addr = this->addr_InputBuffer + WmiKmQueryData_DataLen;
                             out_WmiKmQueryData_DataLen = sizeof(WMI_data);
-                            if (VMI_SUCCESS == vmi_write_32(vmi, &ctx, &out_WmiKmQueryData_DataLen))
+                            if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_DataLen), &out_WmiKmQueryData_DataLen) == DRAKVUF_MUTATE_OK)
                             {
                                 ctx.addr = this->addr_IoStatusBlock_Information;
                                 out_IoStatusBlock_Information = 0x38;
-                                if (VMI_SUCCESS == vmi_write_64(vmi, &ctx, &out_IoStatusBlock_Information))
+                                if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
                                 {
-                                    if (VMI_SUCCESS == vmi_set_vcpureg(vmi, STATUS_SUCCESS, RAX, info->vcpu))
+                                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
                                     {
                                         this->addr_InputBuffer = 0;
                                         this->addr_IoStatusBlock_Information = 0;
@@ -307,13 +307,13 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                 );
 
                 // Set fake data to OutputBuffer, that should be returned
-                if (VMI_SUCCESS == vmi_write(vmi, &ctx, sizeof(WMI_data), (void*)WMI_data, nullptr))
+                if (drakvuf_write(drakvuf, info, &ctx, sizeof(WMI_data), (void*)WMI_data) == DRAKVUF_MUTATE_OK)
                 {
                     out_IoStatusBlock_Information = sizeof(WMI_data);
                     ctx.addr = this->addr_IoStatusBlock_Information;
-                    if (VMI_SUCCESS == vmi_write_64(vmi, &ctx, &out_IoStatusBlock_Information))
+                    if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
                     {
-                        if (VMI_SUCCESS == vmi_set_vcpureg(vmi, STATUS_SUCCESS, RAX, info->vcpu))
+                        if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
                         {
                             this->addr_InputBuffer_Status = 0;
                             this->addr_IoStatusBlock_Information = 0;
@@ -594,7 +594,7 @@ static std::size_t check_object_name(std::string& query)
     return std::string::npos;
 }
 
-static bool replace_object_name(vmi_instance_t vmi, uint64_t cr3, addr_t addr_strQuery, std::size_t object_name_pos)
+static bool replace_object_name(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint64_t cr3, addr_t addr_strQuery, std::size_t object_name_pos)
 {
     unicode_string_t replacement_utf8;
     unicode_string_t replacement_utf16;
@@ -614,7 +614,7 @@ static bool replace_object_name(vmi_instance_t vmi, uint64_t cr3, addr_t addr_st
                 .dtb = cr3,
                 .addr = addr_strQuery + object_name_pos * 2
             );
-            if (VMI_SUCCESS == vmi_write(vmi, &ctx, replacement_utf16.length, replacement_utf16.contents, nullptr))
+            if (drakvuf_write(drakvuf, info, &ctx, replacement_utf16.length, replacement_utf16.contents) == DRAKVUF_MUTATE_OK)
             {
                 result = true;
             }
@@ -664,7 +664,7 @@ static void check_and_replace_query_string(drakvuf_t drakvuf, drakvuf_trap_info_
         if (object_name_pos != std::string::npos)
         {
             PRINT_DEBUG("[HIDEVM] IWbemServices::ExecQuery: WQL Query string: %s\n", strQuery->contents);
-            if (replace_object_name(vmi, info->regs->cr3, addr_strQuery, object_name_pos))
+            if (replace_object_name(drakvuf, info, info->regs->cr3, addr_strQuery, object_name_pos))
             {
                 fmt::print(plugin->format, "hidevm", drakvuf, info,
                     keyval("Reason", fmt::Qstr("WMI query spoofed")),
@@ -836,7 +836,9 @@ hidevm::hidevm(drakvuf_t drakvuf, const hidevm_config* config, output_format_t o
                 // Convert delay from seconds to ms and to cicles
                 uint64_t delay = (config->delay * 1000) << 32;
                 ticks += static_cast<uint32_t>((delay / static_cast<uint64_t>(multiplier)) >> 8);
-                if (VMI_SUCCESS != vmi_write_32_pa(vmi, pkuser + 0x320, &ticks))
+                ACCESS_CONTEXT(ticks_ctx, .translate_mechanism = VMI_TM_NONE, .addr = pkuser + 0x320);
+                // Not in a trap callback (startup): no callback info
+                if (drakvuf_write(drakvuf, nullptr, &ticks_ctx, sizeof(ticks), &ticks) != DRAKVUF_MUTATE_OK)
                 {
                     PRINT_DEBUG("[HIDEVM] Failed to write KUSER_SHARED_DATA\n");
                 }
