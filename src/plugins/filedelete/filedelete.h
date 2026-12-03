@@ -148,6 +148,9 @@ public:
     size_t* offsets;
     size_t control_area_size = 0;
     size_t mmpte_size = 0;
+    addr_t fsctx_offset = 0;
+    addr_t fcb_filesize_offset = 0;
+    bool fcb_filesize_known = false;
 
     const char* dump_folder;
     uint32_t domid = 0;
