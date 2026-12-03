@@ -141,7 +141,7 @@ static drakvuf_trap_t gui_trap =
 };
 
 /* Callback triggered on NtUserShowWindow(...) */
-static event_response_t on_draw(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void on_draw(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     has_gui_update.store(true);
     {
@@ -149,7 +149,6 @@ static event_response_t on_draw(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         /* Keeps track of the last event */
         gettimeofday(&last, NULL);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*
@@ -172,7 +171,7 @@ static event_response_t on_draw(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
  * investigating-memory-analysis-tools-ssdt-hooking-via-pointer-replacement/
  */
 static bool register_NtUserShowWindow_trap( drakvuf_t drakvuf, json_object* profile_json,
-    drakvuf_trap_t* trap, event_response_t(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info))
+    drakvuf_trap_t* trap, void(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info))
 {
 
     addr_t func_rva = 0;

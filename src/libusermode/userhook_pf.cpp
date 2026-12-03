@@ -112,7 +112,7 @@
  * we check if it was "our fault" and if so, we forcefully return EXCEPTION_CONTINUE_EXECUTION.
  * In any other case, we just pass the control to the original exception handler.
  */
-event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     PRINT_DEBUG("[USERHOOK] Entered system service handler\n");
 
@@ -122,14 +122,14 @@ event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_
     if (!proc_data.tid)
     {
         PRINT_DEBUG("[USERHOOK] Failed to get thread id in system service handler!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     bool our_fault = plugin->is_injection_in_progress(drakvuf, info);
     if (!our_fault)
     {
         PRINT_DEBUG("[USERHOOK] Not suppressing service exception - not our fault\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // emulate `ret` instruction
@@ -138,7 +138,7 @@ event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_
     if (!saved_rip)
     {
         PRINT_DEBUG("[USERHOOK] Error while reading the saved RIP in system service handler\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     page_mode_t pm = drakvuf_get_page_mode(drakvuf);
@@ -150,7 +150,6 @@ event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_
     regs.rsp += (is32 ? 4 : 8);
     regs.rax = EXCEPTION_CONTINUE_EXECUTION;
     drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* Bring the target's page in: the target waits for the page fault, for a later call (busy now), or failed */
@@ -177,7 +176,7 @@ static void request_target_page(drakvuf_t drakvuf, drakvuf_trap_info* info, user
     }
 }
 
-event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
+void internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
 {
     proc_data_t proc_data = get_proc_data(drakvuf, info);
 
@@ -209,7 +208,7 @@ event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_inf
             PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n", (unsigned long long)info->regs->cr3, (unsigned long long)dll_meta->pf_current_addr);
         }
 
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // export info should be available, try hooking DLLs
@@ -223,10 +222,9 @@ event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_inf
         if (target.state != HOOK_FIRST_TRY) continue;
 
         request_target_page(drakvuf, info, plugin, proc_data, target);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     PRINT_DEBUG("[USERHOOK] Done, flag DLL as hooked\n");
     dll_meta->v.is_hooked = true;
-    return VMI_EVENT_RESPONSE_NONE;
 }

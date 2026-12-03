@@ -792,12 +792,10 @@ bool linux_procdump::is_process_handled(vmi_pid_t pid)
     return this->finished.find(pid) != this->finished.end();
 }
 
-event_response_t linux_procdump::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_procdump::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     if (!is_process_handled(info->proc_data.pid))
         start_dump_process(info->proc_data.pid, 1);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linux_procdump::linux_procdump(drakvuf_t drakvuf, const procdump2_config* config, output_format_t output)

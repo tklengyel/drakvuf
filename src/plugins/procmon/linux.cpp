@@ -301,7 +301,7 @@ bool linux_procmon::read_procmon_filter(const char* filter_file)
     return true;
 }
 
-event_response_t linux_procmon::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_procmon::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     /*
     void __noreturn do_exit(long code)
@@ -325,11 +325,9 @@ event_response_t linux_procmon::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info*
     );
 
     g_free(thread_name);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_procmon::send_signal_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::send_signal_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<send_signal_data>(info);
 
@@ -352,10 +350,9 @@ event_response_t linux_procmon::send_signal_ret_cb(drakvuf_t drakvuf, drakvuf_tr
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int do_send_sig_info(
@@ -369,7 +366,7 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
 
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if (!ret_addr)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint64_t signal = (uint64_t)drakvuf_get_function_argument(drakvuf, info, 1);
 
@@ -378,14 +375,14 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
     if (!process_base_of_target_process)
     {
         PRINT_DEBUG("[PROCMON] Failed to get process_base of affected process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     proc_data_t target_proc_data;
     if (!drakvuf_get_process_data(drakvuf, process_base_of_target_process, &target_proc_data))
     {
         PRINT_DEBUG("[PROCMON] Failed to get data of affected process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     char* target_thread_name = drakvuf_get_process_name(drakvuf, process_base_of_target_process, false);
 
@@ -395,7 +392,7 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
     {
         g_free(target_thread_name);
         PRINT_DEBUG("[PROCMON] Failed to get process_base of affected process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     char* current_thread_name = drakvuf_get_process_name(drakvuf, process_base_of_current_process, false);
 
@@ -420,10 +417,9 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
     g_free(const_cast<char*>(target_proc_data.name));
     g_free(target_thread_name);
     g_free(current_thread_name);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_procmon::kernel_clone_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::kernel_clone_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<kernel_clone_data>(info);
 
@@ -442,10 +438,9 @@ event_response_t linux_procmon::kernel_clone_ret_cb(drakvuf_t drakvuf, drakvuf_t
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     pid_t kernel_clone(
@@ -455,7 +450,7 @@ event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_
     PRINT_DEBUG("[PROCMON] Callback: %s\n", info->trap->name);
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if (!ret_addr)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint64_t args = drakvuf_get_function_argument(drakvuf, info, 1);
 
@@ -470,7 +465,7 @@ event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_
     if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &flags))
     {
         PRINT_DEBUG("[PROCMON] Failed to read kernel_clone flags.\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint32_t exit_signal;
@@ -478,7 +473,7 @@ event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &exit_signal))
     {
         PRINT_DEBUG("[PROCMON] Failed to read kernel_clone exit_signal.\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto hook = this->createReturnHook<kernel_clone_data>(info, &linux_procmon::kernel_clone_ret_cb, info->trap->name);
@@ -489,7 +484,6 @@ event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void linux_procmon::print_info(
@@ -533,7 +527,7 @@ void linux_procmon::print_info(
 /*
  * callback for execve
 */
-event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<execve_data>(info);
 
@@ -545,17 +539,17 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
     uint32_t argc;
     ctx.addr = params->bprm + offsets[_LINUX_BINPRM_ARGC];
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &argc))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint32_t envc;
     ctx.addr = params->bprm + offsets[_LINUX_BINPRM_ENVC];
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &envc))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint64_t p;
     ctx.addr = params->bprm + offsets[_LINUX_BINPRM_P];
     if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &p))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // collect main information
     auto [command_line, envp] = parse_top_stack(drakvuf, info, this->filter, p, argc, envc);
@@ -607,8 +601,6 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*
@@ -625,7 +617,7 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
  *
  * Probably there is an implementation much simpler and more elegant, but...
 */
-event_response_t linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
         int begin_new_exec(struct linux_binprm * bprm)
@@ -646,7 +638,6 @@ event_response_t linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     this->ret_hooks[hookID] = std::move(hook);
 
     g_free(thread_name);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linux_procmon::linux_procmon(drakvuf_t drakvuf, const procmon_config* config, output_format_t output) : pluginex(drakvuf, output)

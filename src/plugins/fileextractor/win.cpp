@@ -130,11 +130,11 @@ using namespace fileextractor_ns;
 //
 // The group of hooks that detects new tasks - files to dump.
 //
-event_response_t win_fileextractor::openfile_cb(drakvuf_t drakvuf,
+void win_fileextractor::openfile_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (this->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t desired_access = drakvuf_get_function_argument(drakvuf, info, 2);
@@ -145,15 +145,13 @@ event_response_t win_fileextractor::openfile_cb(drakvuf_t drakvuf,
 
     if (del || append)
         createfile_cb_impl(drakvuf, info, handle, del, append);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_fileextractor::createfile_cb(drakvuf_t drakvuf,
+void win_fileextractor::createfile_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (this->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t desired_access = drakvuf_get_function_argument(drakvuf, info, 2);
@@ -163,8 +161,6 @@ event_response_t win_fileextractor::createfile_cb(drakvuf_t drakvuf,
 
     if (del || append)
         createfile_cb_impl(drakvuf, info, handle, del, append);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void win_fileextractor::createfile_cb_impl(drakvuf_t,
@@ -182,7 +178,7 @@ void win_fileextractor::createfile_cb_impl(drakvuf_t,
     createfile_ret_hooks[hook_id] = std::move(hook);
 }
 
-event_response_t win_fileextractor::createfile_ret_cb(drakvuf_t,
+void win_fileextractor::createfile_ret_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     auto params_copy = *libhook::GetTrapParams<createfile_result_t>(info);
@@ -192,7 +188,7 @@ event_response_t win_fileextractor::createfile_ret_cb(drakvuf_t,
 
     // Return if NtCreateFile/NtOpenFile failed
     if (info->regs->rax)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint32_t handle = 0;
     ACCESS_CONTEXT(ctx,
@@ -222,7 +218,7 @@ event_response_t win_fileextractor::createfile_ret_cb(drakvuf_t,
             if (exclude.match(filename))
             {
                 print_extraction_exclusion(info, filename);
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             tasks[id] = std::make_unique<task_t>(handle,
@@ -236,8 +232,6 @@ event_response_t win_fileextractor::createfile_ret_cb(drakvuf_t,
             tasks[id]->append = params_copy.append;
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static std::string get_filename(std::string dump_folder, int task_idx, std::string ext)
@@ -277,7 +271,7 @@ static std::string get_metadata_filename(std::string dump_folder, int task_idx)
  * }
  *
  */
-event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
+void win_fileextractor::setinformation_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     if (drakvuf_lookup_injection(drakvuf, info))
@@ -285,7 +279,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
 
     auto task = setinformation_cb_get_task(info);
     if (!task)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     vmi_lock_guard vmi(drakvuf);
 
@@ -296,7 +290,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
     if (error::none == status || error::error == status)
     {
         remove_task(info, *task);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (error::zero_size == status)
@@ -304,7 +298,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
         if (this->extract_size && ( task->new_eof > this->extract_size ))
         {
             remove_task(info, *task, "Too big file");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         // create new file for later updates
@@ -316,7 +310,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
         if (file.empty())
         {
             remove_task(info, *task, "Failed to get file name");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         umask(S_IWGRP|S_IWOTH);
@@ -324,7 +318,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
         if (!fp)
         {
             remove_task(info, *task, "Failed to open backing file");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         fseek(fp, 0, SEEK_END);
@@ -336,7 +330,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
             if (!fp)
             {
                 remove_task(info, *task, "Failed to open backing file");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
             fseek(fp, task->new_eof - 1, SEEK_SET);
             fputc('\0', fp);
@@ -359,8 +353,6 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
         , info->event_uid
         , info->attached_proc_data.pid, info->attached_proc_data.tid
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*
@@ -377,7 +369,7 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
  * );
  */
 
-event_response_t win_fileextractor::writefile_cb(drakvuf_t,
+void win_fileextractor::writefile_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     if (drakvuf_lookup_injection(drakvuf, info))
@@ -388,7 +380,7 @@ event_response_t win_fileextractor::writefile_cb(drakvuf_t,
     // else we make a new task, or update extracted file
     task_t* task = writefile_cb_get_task(info);
     if (!task)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t str = drakvuf_get_function_argument(drakvuf, info, 6);
@@ -418,7 +410,7 @@ event_response_t win_fileextractor::writefile_cb(drakvuf_t,
         if (error::none == status || error::error == status)
         {
             remove_task(info, *task);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         if (error::zero_size == status)
@@ -432,7 +424,7 @@ event_response_t win_fileextractor::writefile_cb(drakvuf_t,
             if (file.empty())
             {
                 remove_task(info, *task, "Failed to get file name");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             umask(S_IWGRP|S_IWOTH);
@@ -440,7 +432,7 @@ event_response_t win_fileextractor::writefile_cb(drakvuf_t,
             if (!fp)
             {
                 remove_task(info, *task, "Failed to open backing file");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             fclose(fp);
@@ -472,8 +464,6 @@ event_response_t win_fileextractor::writefile_cb(drakvuf_t,
         , info->event_uid
         , info->attached_proc_data.pid, info->attached_proc_data.tid
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void win_fileextractor::writefile_cb_impl(drakvuf_t,
@@ -509,7 +499,7 @@ bool FAILED(unsigned long rax)
     return (rax & 0x80000000) != 0;
 }
 
-event_response_t win_fileextractor::writefile_ret_cb(drakvuf_t drakvuf,
+void win_fileextractor::writefile_ret_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     // get data from NtWriteFile Buffer and write it to a file with given offset
@@ -523,7 +513,7 @@ event_response_t win_fileextractor::writefile_ret_cb(drakvuf_t drakvuf,
     // https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-ntstatus-values
 
     if (FAILED(info->regs->rax))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint64_t str = params_copy.str;
     uint64_t len = params_copy.len;
@@ -536,16 +526,14 @@ event_response_t win_fileextractor::writefile_ret_cb(drakvuf_t drakvuf,
         , info->event_uid
         , info->attached_proc_data.pid, info->attached_proc_data.tid
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 
-event_response_t win_fileextractor::createsection_cb(drakvuf_t,
+void win_fileextractor::createsection_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     if (this->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     vmi_lock_guard vmi(drakvuf);
 
@@ -564,7 +552,7 @@ event_response_t win_fileextractor::createsection_cb(drakvuf_t,
             if (exclude.match(filename))
             {
                 print_extraction_exclusion(info, filename);
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             tasks[id] = std::make_unique<task_t>(handle,
@@ -577,14 +565,12 @@ event_response_t win_fileextractor::createsection_cb(drakvuf_t,
             tasks[id]->process_name = info->proc_data.name;
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 //
 // Dumps file on last handle close.
 //
-event_response_t win_fileextractor::close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_fileextractor::close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     void* injection = drakvuf_lookup_injection(drakvuf, info);
     if (injection && injection != info->trap)
@@ -594,14 +580,14 @@ event_response_t win_fileextractor::close_cb(drakvuf_t drakvuf, drakvuf_trap_inf
         // at the end of the extraction pipeline reaches NtClose via
         // KiSystemCall64). That trap owns the task and will finalize it on
         // the injection return, so we must not touch the task here.
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     if (injection)
         drakvuf_remove_injection(drakvuf, info);
 
     auto task = close_cb_get_task(info);
     if (!task)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (task && timeout && is_stopping() &&
         g_get_real_time() / G_USEC_PER_SEC - begin_stop_at > timeout)
@@ -620,8 +606,6 @@ event_response_t win_fileextractor::close_cb(drakvuf_t drakvuf, drakvuf_trap_inf
         , info->event_uid
         , info->attached_proc_data.pid, info->attached_proc_data.tid
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*****************************************************************************
@@ -1488,7 +1472,6 @@ void win_fileextractor::calc_checksum(task_t& task)
     g_checksum_free(checksum);
     delete [] list;
     fclose(fp);
-    return;
 }
 
 void win_fileextractor::print_extraction_failure(drakvuf_trap_info_t* info,
@@ -1712,8 +1695,6 @@ void win_fileextractor::dump_mem_to_file(uint64_t cr3, addr_t str, int idx, uint
         PRINT_DEBUG("[FILEEXTRACTOR] failed to read memory buffer: %s\n", ex.what());
         return;
     }
-
-    return;
 }
 
 uint64_t win_fileextractor::make_task_id(vmi_pid_t pid, handle_t handle)
@@ -1838,7 +1819,7 @@ task_t* win_fileextractor::close_cb_get_task(drakvuf_trap_info_t* info)
         uint64_t handle_count = 1;
         if (get_file_object_handle_count(info, handle, &handle_count) &&
             handle_count > 1)
-            return VMI_EVENT_RESPONSE_NONE;
+            return nullptr;
         auto id = make_task_id(info->attached_proc_data.pid, handle);
         auto task_it = tasks.find(id);
 

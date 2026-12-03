@@ -161,7 +161,7 @@ static const char* offset_names[__OFFSET_MAX][2] =
     [KTRAP_FRAME_R11] = {"_KTRAP_FRAME", "R11"},
 };
 
-static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     exmon* e = (exmon*)info->trap->data;
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -172,7 +172,7 @@ static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     {
         printf("[EXMON] Memory allocation failed!\n");
         drakvuf_release_vmi(drakvuf);
-        return 0;
+        return;
     }
 
     ACCESS_CONTEXT(ctx);
@@ -307,7 +307,6 @@ static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 done:
     g_free(trap_frame);
     drakvuf_release_vmi(drakvuf);
-    return 0;
 }
 
 exmon::exmon(drakvuf_t drakvuf, output_format_t output)

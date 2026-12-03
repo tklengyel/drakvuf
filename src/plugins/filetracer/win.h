@@ -138,22 +138,22 @@ public:
     std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>> ret_hooks;
 
     /* Callbacks */
-    event_response_t create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t open_directory_object_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_full_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t set_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void open_directory_object_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_full_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void set_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Return callbacks */
-    event_response_t create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_full_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t query_information_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_full_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void query_information_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* File info parsing */
     std::tuple<bool, win_objattrs_t> objattr_read(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t attrs);

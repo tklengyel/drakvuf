@@ -578,7 +578,7 @@ static bool consume_object_callbacks(drakvuf_t drakvuf, vmi_instance_t vmi, call
     return true;
 }
 
-event_response_t callbackmon::load_unload_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void callbackmon::load_unload_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto entry = drakvuf_get_function_argument(drakvuf, info, 1);
 
@@ -598,7 +598,6 @@ event_response_t callbackmon::load_unload_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             }
         }
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void callbackmon::report(drakvuf_t drakvuf, const char* list_name, addr_t addr, const char* action)

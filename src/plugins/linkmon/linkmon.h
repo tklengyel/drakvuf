@@ -127,11 +127,11 @@ private:
     std::unique_ptr<libhook::SyscallHook> ntfscontrolfile_hook;
     std::unique_ptr<libhook::SyscallHook> setinformation_hook;
 
-    event_response_t ntfscontrolfile_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t setinformation_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void ntfscontrolfile_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void setinformation_cb(drakvuf_t, drakvuf_trap_info_t*);
 
-    event_response_t print_symlink(drakvuf_t, drakvuf_trap_info_t*, addr_t);
-    event_response_t print_junction(drakvuf_t, drakvuf_trap_info_t*, addr_t);
+    void print_symlink(drakvuf_t, drakvuf_trap_info_t*, addr_t);
+    void print_junction(drakvuf_t, drakvuf_trap_info_t*, addr_t);
 };
 
 #endif // LINKMON_H

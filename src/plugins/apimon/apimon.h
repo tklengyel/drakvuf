@@ -141,7 +141,7 @@ public:
 
     std::optional<std::string> resolve_module(drakvuf_t drakvuf, addr_t process, addr_t addr, vmi_pid_t pid);
 
-    event_response_t usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info);
+    void usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info);
 
     void usermode_print(drakvuf_trap_info*, std::vector<uint64_t>&, hook_target_entry_t*);
 

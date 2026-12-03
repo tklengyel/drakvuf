@@ -138,7 +138,7 @@ private:
     bool read_kernel_addr(drakvuf_t drakvuf, addr_t in_address, vmi_pid_t pid, addr_t* out_address);
     bool read_counter(drakvuf_t drakvuf, addr_t vaddr, vmi_pid_t pid, uint16_t* value);
 
-    event_response_t hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 };
 
 #endif // SPRAYMON_H

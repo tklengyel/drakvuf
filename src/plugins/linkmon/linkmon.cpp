@@ -128,13 +128,13 @@ static char* get_parent_folder(char const* file_name)
     return g_strdup("\\");
 }
 
-event_response_t linkmon::setinformation_cb(drakvuf_t,
+void linkmon::setinformation_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     uint32_t file_information_class = drakvuf_get_function_argument(drakvuf, info, 5);
 
     if (file_information_class != FileLinkInformation)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t target_handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t file_information = drakvuf_get_function_argument(drakvuf, info, 3);
@@ -143,7 +143,7 @@ event_response_t linkmon::setinformation_cb(drakvuf_t,
     if (!target_file_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read Target FileName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     std::string target_file_name_str {target_file_name};
     g_free(target_file_name);
@@ -159,7 +159,7 @@ event_response_t linkmon::setinformation_cb(drakvuf_t,
     if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &root_dir_handle))
     {
         PRINT_DEBUG("[LINKMON] Failed to read RootDirectory\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint32_t file_name_length = 0;
@@ -167,7 +167,7 @@ event_response_t linkmon::setinformation_cb(drakvuf_t,
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &file_name_length))
     {
         PRINT_DEBUG("[LINKMON] Failed to read FileNameLength\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     ctx.addr = file_information + this->offsets[FILE_LINK_INFORMATION_FILENAME];
@@ -176,7 +176,7 @@ event_response_t linkmon::setinformation_cb(drakvuf_t,
     if (!file_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read FileName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     char* file_name_full = NULL;
@@ -204,11 +204,9 @@ event_response_t linkmon::setinformation_cb(drakvuf_t,
         keyval("LinkTarget", fmt::Qstr(target_file_name_str)));
 
     g_free(file_name_full);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linkmon::print_junction(drakvuf_t,
+void linkmon::print_junction(drakvuf_t,
     drakvuf_trap_info_t* info,
     addr_t input_buffer)
 {
@@ -217,7 +215,7 @@ event_response_t linkmon::print_junction(drakvuf_t,
     if (!file_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read FileName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     std::string file_name_str {file_name};
     g_free(file_name);
@@ -234,7 +232,7 @@ event_response_t linkmon::print_junction(drakvuf_t,
     if (VMI_FAILURE == vmi_read_16(vmi, &ctx, &substitute_name_offset))
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteNameOffset\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint16_t substitute_name_length = 0;
@@ -242,7 +240,7 @@ event_response_t linkmon::print_junction(drakvuf_t,
     if (VMI_FAILURE == vmi_read_16(vmi, &ctx, &substitute_name_length))
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteNameLength\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     unicode_string_t* substitute_name = NULL;
@@ -251,7 +249,7 @@ event_response_t linkmon::print_junction(drakvuf_t,
     if (!substitute_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     std::string target_file_name_str {(char*)substitute_name->contents};
@@ -261,11 +259,9 @@ event_response_t linkmon::print_junction(drakvuf_t,
         keyval("FileName", fmt::Qstr(file_name_str)),
         keyval("LinkType", fmt::Qstr("junction")),
         keyval("LinkTarget", fmt::Qstr(target_file_name_str)));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linkmon::print_symlink(drakvuf_t,
+void linkmon::print_symlink(drakvuf_t,
     drakvuf_trap_info_t* info,
     addr_t input_buffer)
 {
@@ -274,7 +270,7 @@ event_response_t linkmon::print_symlink(drakvuf_t,
     if (!file_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read FileName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     std::string file_name_str {file_name};
     g_free(file_name);
@@ -291,7 +287,7 @@ event_response_t linkmon::print_symlink(drakvuf_t,
     if (VMI_FAILURE == vmi_read_16(vmi, &ctx, &substitute_name_offset))
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteNameOffset\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint16_t substitute_name_length = 0;
@@ -299,7 +295,7 @@ event_response_t linkmon::print_symlink(drakvuf_t,
     if (VMI_FAILURE == vmi_read_16(vmi, &ctx, &substitute_name_length))
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteNameLength\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint32_t flags = 0;
@@ -307,7 +303,7 @@ event_response_t linkmon::print_symlink(drakvuf_t,
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &flags))
     {
         PRINT_DEBUG("[LINKMON] Failed to read Flags\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     unicode_string_t* substitute_name = NULL;
@@ -316,7 +312,7 @@ event_response_t linkmon::print_symlink(drakvuf_t,
     if (!substitute_name)
     {
         PRINT_DEBUG("[LINKMON] Failed to read SubstituteName\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     std::string target_file_name_str {(char*)substitute_name->contents};
     vmi_free_unicode_str(substitute_name);
@@ -326,16 +322,14 @@ event_response_t linkmon::print_symlink(drakvuf_t,
         keyval("LinkType", fmt::Qstr("symlink")),
         keyval("Flags", fmt::Xval(flags)),
         keyval("LinkTarget", fmt::Qstr(target_file_name_str)));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linkmon::ntfscontrolfile_cb(drakvuf_t,
+void linkmon::ntfscontrolfile_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     uint32_t fs_control_code = drakvuf_get_function_argument(drakvuf, info, 6);
     if (fs_control_code != FSCTL_SET_REPARSE_POINT)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t input_buffer = drakvuf_get_function_argument(drakvuf, info, 7);
     vmi_lock_guard vmi(drakvuf);
@@ -349,7 +343,7 @@ event_response_t linkmon::ntfscontrolfile_cb(drakvuf_t,
     if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &reparse_tag))
     {
         PRINT_DEBUG("[LINKMON] Failed to read ReparseTag\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     switch (reparse_tag)
@@ -364,8 +358,6 @@ event_response_t linkmon::ntfscontrolfile_cb(drakvuf_t,
             PRINT_DEBUG("[LINKMON] Unsupported ReparseTag\n");
             break;
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linkmon::linkmon(drakvuf_t drakvuf,

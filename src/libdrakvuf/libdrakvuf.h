@@ -251,7 +251,7 @@ typedef struct drakvuf_trap_info
 struct drakvuf_trap
 {
     trap_type_t type;
-    event_response_t (*cb)(drakvuf_t, drakvuf_trap_info_t*);
+    void (*cb)(drakvuf_t, drakvuf_trap_info_t*);
     // Force 'drakvuf_is_active_callback' check bo be true.
     // This allows to forcefully execute callback for 'bsodmon' and detect
     // injections faults.
@@ -834,8 +834,8 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src
 /*
  * Change the general purpose registers (and rip) of the callback's vCPU. The change is applied when the event
  * returns, once per vCPU and event; the rest of the callback sees it in info->regs, the other callbacks of the event
- * see the registers as they were. This is the only way a trap callback changes registers: info->regs is read-only
- * for plugins (they change a copy and pass it here), and answering VMI_EVENT_RESPONSE_SET_REGISTERS aborts DRAKVUF.
+ * see the registers as they were. This is the only way a trap callback changes registers: callbacks return nothing,
+ * and info->regs is read-only for plugins (they change a copy and pass it here).
  * BUSY: refused, nothing changes (a foreign callback: the thread belongs to an injection; or another callback of
  * this event changes the registers already). The refusals are counted and summed up when DRAKVUF exits.
  * A change made in the event that ends the loop (drakvuf_interrupt, e.g. the injector's last step) is in place when

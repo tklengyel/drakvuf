@@ -135,7 +135,7 @@
  *
  * 3a) We need to call
  *
- *    event_response_t (Dummy::*)(drakvuf_t, drakvuf_trap_info*)
+ *    void (Dummy::*)(drakvuf_t, drakvuf_trap_info*)
  *
  * but our `this` reference has signature of `BetterPlugin*`. Problem is solved
  * by clever use of `subject_type` SFINAE (shoutout to @dekrain and @KrzaQ for helping).

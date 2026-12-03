@@ -111,7 +111,7 @@
 
 using namespace rebootmon_ns;
 
-event_response_t linux_rebootmon::reboot_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_rebootmon::reboot_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     /*
     long sys_reboot(
@@ -138,11 +138,9 @@ event_response_t linux_rebootmon::reboot_cb(drakvuf_t drakvuf, drakvuf_trap_info
         keyval("Magic2", fmt::Rstr(parse_enum(magic2, reboot_magics))),
         keyval("Cmd", fmt::Rstr(parse_enum(cmd, reboot_commands))),
         keyval("Arg", opt_arg));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_rebootmon::machine_restart_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_rebootmon::machine_restart_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     /*
     void machine_restart(char *cmd)
@@ -157,11 +155,9 @@ event_response_t linux_rebootmon::machine_restart_cb(drakvuf_t drakvuf, drakvuf_
 
     if (this->abort_on_power_off)
         drakvuf_interrupt( drakvuf, SIGDRAKVUFPOWEROFF);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_rebootmon::machine_power_off_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_rebootmon::machine_power_off_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     /*
     void machine_halt(void)
@@ -172,8 +168,6 @@ event_response_t linux_rebootmon::machine_power_off_cb(drakvuf_t drakvuf, drakvu
 
     if (this->abort_on_power_off)
         drakvuf_interrupt( drakvuf, SIGDRAKVUFPOWEROFF);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linux_rebootmon::linux_rebootmon(drakvuf_t drakvuf, const rebootmon_config* c, output_format_t output) :

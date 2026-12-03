@@ -124,7 +124,7 @@ struct ApimonReturnHookData : PluginResult
 }
 
 
-static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin  = get_trap_plugin<apimon>(info);
     auto process = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -133,11 +133,10 @@ static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!drakvuf_get_process_pid(drakvuf, process, &pid))
     {
         PRINT_DEBUG("[APIMON] Failed to read process pid\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     plugin->procs.erase(pid);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void apimon::usermode_print(drakvuf_trap_info* info, std::vector<uint64_t>& args, hook_target_entry_t* target)
@@ -188,7 +187,7 @@ void apimon::usermode_print(drakvuf_trap_info* info, std::vector<uint64_t>& args
     );
 }
 
-event_response_t apimon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void apimon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     auto params = libhook::GetTrapParams<ApimonReturnHookData>(info);
 
@@ -197,20 +196,18 @@ event_response_t apimon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap
 
     auto hookID = make_hook_id(info, params->target_rsp);
     ret_hooks.erase(hookID);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+static void usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     auto plugin = (apimon*)target->plugin;
 
     if (target->pid != info->attached_proc_data.pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto vmi = vmi_lock_guard(drakvuf);
     vmi_v2pcache_flush(vmi, info->regs->cr3);
@@ -220,13 +217,13 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
     if (!ret_addr)
     {
         PRINT_DEBUG("[APIMON-USER] Failed to read return address from the stack.\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     addr_t ret_paddr;
     if ( VMI_SUCCESS != vmi_pagetable_lookup(vmi, info->regs->cr3, ret_addr, &ret_paddr) )
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     std::vector<uint64_t> arguments;
@@ -253,8 +250,6 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
 
         plugin->ret_hooks[hookID] = std::move(hook);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void print_addresses(drakvuf_t drakvuf, apimon* plugin, const dll_view_t* dll, const std::vector<hook_target_view_t>& targets)

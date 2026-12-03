@@ -133,15 +133,15 @@ static const char* offset_names[__OFFSET_MAX][2] =
 
 bool FAILED(unsigned long rax);
 int uuid_compare(const uuid_t uu1, const uuid_t uu2);
-event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #endif

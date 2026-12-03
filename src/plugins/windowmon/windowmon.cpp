@@ -131,7 +131,7 @@ static char const* get_value_name(unicode_string_t* us)
     return name;
 }
 
-static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     windowmon* c = static_cast<windowmon*>(info->trap->data);
 
@@ -153,13 +153,11 @@ static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     vmi_free_unicode_str(name_us);
     g_free((gpointer)window_class);
     g_free((gpointer)window_name);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static bool register_trap( drakvuf_t drakvuf, json_object* profile_json, const char* function_name,
     drakvuf_trap_t* trap,
-    event_response_t(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
+    void(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
 {
     addr_t func_rva = 0;
     if ( !json_get_symbol_rva(drakvuf, profile_json, function_name, &func_rva) )

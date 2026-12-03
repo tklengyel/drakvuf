@@ -114,7 +114,7 @@ static void print_crashed_process_information(drakvuf_t drakvuf, drakvuf_trap_in
     fmt::print(d->format, "crashmon", drakvuf, info);
 }
 
-static event_response_t check_crashreporter(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void check_crashreporter(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     vmi_pid_t pid = 0;
     if (drakvuf_is_crashreporter(drakvuf, info, &pid))
@@ -142,8 +142,6 @@ static event_response_t check_crashreporter(drakvuf_t drakvuf, drakvuf_trap_info
         print_crashed_process_information(drakvuf, info, pid, ppid, name);
         free(tmp);
     }
-
-    return 0;
 }
 
 crashmon::crashmon(drakvuf_t drakvuf, output_format_t output)

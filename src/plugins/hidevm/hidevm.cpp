@@ -116,7 +116,7 @@
 #include "hidevm.h"
 #include "private.h"
 
-event_response_t hidevm::NtClose_cb(drakvuf_t, drakvuf_trap_info_t* info)
+void hidevm::NtClose_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     auto vmi = vmi_lock_guard(drakvuf);
     auto params = libhook::GetTrapParams(info);
@@ -138,11 +138,9 @@ event_response_t hidevm::NtClose_cb(drakvuf_t, drakvuf_trap_info_t* info)
             this->NtClose_hook.erase(hook_ID);
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t* info)
+void hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     auto vmi = vmi_lock_guard(drakvuf);
     auto params = libhook::GetTrapParams(info);
@@ -343,8 +341,6 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
             this->ret_hooks.erase(hook_ID);
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static bool check_process_is_wmiprvse(drakvuf_trap_info_t* info)
@@ -359,7 +355,7 @@ static bool check_process_is_wmiprvse(drakvuf_trap_info_t* info)
     return (attached_process.find(wmiprvse_proc) != std::string::npos);
 }
 
-event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t* info)
+void hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     auto vmi = vmi_lock_guard(drakvuf);
 
@@ -374,13 +370,13 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
         if (check_process_is_wmiprvse(info))
         {
             if (this->stage != 0)
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             addr_t InputBuffer = 0;
             InputBuffer = drakvuf_get_function_argument(drakvuf, info, 7); // InputBuffer -> *WMI_KM_REQUEST_OPEN_BLOCK
             if (!InputBuffer)
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Failed to read InputBuffer argument\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             addr_t InputBuffer_GuidObjectAttributes = 0; // WMI_KM_REQUEST_OPEN_BLOCK.GuidObjectAttributes
@@ -398,32 +394,32 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
             if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &InputBuffer_GuidObjectAttributes))
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Failed to read GuidObjectAttributes address\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             ctx.addr = InputBuffer_GuidObjectAttributes + this->objattr_length;
             if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &GuidObjectAttributes_Length))
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Failed to read GuidObjectAttributes.Length\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
             if (GuidObjectAttributes_Length != 0x30)
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Invalid GuidObjectAttributes Length\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             ctx.addr = InputBuffer_GuidObjectAttributes + this->objattr_name;
             if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &GuidObjectAttributes_ObjectName))
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Failed to read GuidObjectAttributes.ObjectName\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             if (!GuidObjectAttributes_ObjectName)
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Invalid GuidObjectAttributes.ObjectName\n");
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             ctx.addr = GuidObjectAttributes_ObjectName;
@@ -435,7 +431,7 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_OPEN_GUID_BLOCK): Failed to convert Guid ObjectName to UTF-8\n");
                     vmi_free_unicode_str(guid_object_name);
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
                 if (!strcmp((const char*)guid_object_name_utf8.contents, "\\WmiGuid\\A1BC18C0-A7C8-11D1-BF3C-00A0C9062910"))
                 {
@@ -472,13 +468,13 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_GUID_INFORMATION): Failed to read InputBuffer\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
                 if (!IoStatusBlock)
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_GUID_INFORMATION): Failed to read IoStatusBlock\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
 
                 ACCESS_CONTEXT(ctx,
@@ -490,7 +486,7 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_GUID_INFORMATION): Failed to read InputBuffer.Handle\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
 
                 if (InputBuffer_Handle == this->FakeWmiGuidHandle)
@@ -522,13 +518,13 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_ALL_DATA): Failed to read InputBuffer\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
                 if (!IoStatusBlock)
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_ALL_DATA): Failed to read IoStatusBlock\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
 
                 ACCESS_CONTEXT(ctx,
@@ -540,7 +536,7 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                 {
                     PRINT_DEBUG("[HIDEVM] Breakpoint in WmiPrvSE.exe NtDeviceIoControlFile(IOCTL_WMI_QUERY_ALL_DATA): Failed to read InputBuffer.Handle\n");
                     this->stage = 0;
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
                 if (InputBuffer_Handle == this->FakeWmiGuidHandle)
                 {
@@ -556,8 +552,6 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
             }
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static auto IWbemServices__ExecQuery_args()
@@ -678,19 +672,17 @@ static void check_and_replace_query_string(drakvuf_t drakvuf, drakvuf_trap_info_
         PRINT_DEBUG("[HIDEVM] IWbemServices::ExecQuery: Failed to read strQuery parameter\n");
 }
 
-static event_response_t ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     if (target->pid != info->attached_proc_data.pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t addr_strQuery = drakvuf_get_function_argument(drakvuf, info, 3);
     if (addr_strQuery)
         check_and_replace_query_string(drakvuf, info, addr_strQuery);
     else
         PRINT_DEBUG("[HIDEVM] IWbemServices::ExecQuery: strQuery is NULL\n");
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void on_dll_discovered(drakvuf_t drakvuf, std::string const& dll_name, const dll_view_t* dll, void* extra)

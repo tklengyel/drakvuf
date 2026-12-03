@@ -261,7 +261,7 @@ char* linux_filetracer::read_filename(drakvuf_t drakvuf, drakvuf_trap_info_t* in
 
 /* ---------------FILE OPERATIONS CALLBACK-------------- */
 
-event_response_t linux_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<linux_data>(info);
 
@@ -273,10 +273,9 @@ event_response_t linux_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_t
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     struct file *do_filp_open(
@@ -289,7 +288,7 @@ event_response_t linux_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_
     PRINT_DEBUG("[FILETRACER] Callback : %s \n", info->trap->name);
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if (!ret_addr)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // Create new trap for return callback
     auto hook = this->createReturnHook<linux_data>(info, &linux_filetracer::open_file_ret_cb, info->trap->name);
@@ -300,11 +299,9 @@ event_response_t linux_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     ssize_t vfs_read(
@@ -339,11 +336,9 @@ event_response_t linux_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_
 
     if (get_file_info(drakvuf, info, &params, file_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     ssize_t vfs_write(
@@ -361,11 +356,9 @@ event_response_t linux_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap
     linux_data params;
     if (get_file_info(drakvuf, info, &params, file_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::close_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::close_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int filp_close(
@@ -381,11 +374,9 @@ event_response_t linux_filetracer::close_file_cb(drakvuf_t drakvuf, drakvuf_trap
     linux_data params;
     if (get_file_info(drakvuf, info, &params, file_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::llseek_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::llseek_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     loff_t vfs_llseek(
@@ -406,11 +397,9 @@ event_response_t linux_filetracer::llseek_file_cb(drakvuf_t drakvuf, drakvuf_tra
     params.args["whence"] = parse_flags(whence, linux_lseek_whence, this->m_output_format);
     if (get_file_info(drakvuf, info, &params, file_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::memfd_create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::memfd_create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<linux_data>(info);
 
@@ -421,10 +410,9 @@ event_response_t linux_filetracer::memfd_create_file_ret_cb(drakvuf_t drakvuf, d
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::memfd_create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::memfd_create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // int __x64_sys_memfd_create (
     //     const char __user *uname,
@@ -441,19 +429,19 @@ event_response_t linux_filetracer::memfd_create_file_cb(drakvuf_t drakvuf, drakv
     if (VMI_FAILURE == vmi_read_addr_va(vmi, pt_regs + this->regs[PT_REGS_RDI], 0, &file_name_addr))
     {
         PRINT_DEBUG("[FILETRACER] Failed to read uname from memfd_create\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint32_t flags;
     if (VMI_FAILURE == vmi_read_32_va(vmi, pt_regs + this->regs[PT_REGS_RSI], 0, &flags))
     {
         PRINT_DEBUG("[FILETRACER] Failed to read uname from memfd_create\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if (!ret_addr)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
 
     // Create new trap for return callback
@@ -471,11 +459,9 @@ event_response_t linux_filetracer::memfd_create_file_cb(drakvuf_t drakvuf, drakv
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::mknod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::mknod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_mknod(
@@ -503,11 +489,9 @@ event_response_t linux_filetracer::mknod_file_cb(drakvuf_t drakvuf, drakvuf_trap
     linux_data params;
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::rename_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::rename_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_rename(
@@ -553,11 +537,11 @@ event_response_t linux_filetracer::rename_file_cb(drakvuf_t drakvuf, drakvuf_tra
 
         ctx.addr = struct_addr + this->offsets[_RENAMEDATA_OLD_DENTRY];
         if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &old_dentry_addr))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         ctx.addr = struct_addr + this->offsets[_RENAMEDATA_NEW_DENTRY];
         if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &new_dentry_addr))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
     }
     else
     {
@@ -570,17 +554,15 @@ event_response_t linux_filetracer::rename_file_cb(drakvuf_t drakvuf, drakvuf_tra
     g_free(tmp);
 
     if (old_name.empty())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     linux_data params;
     params.args["old_name"] = old_name;
     if (get_dentry_info(drakvuf, info, &params, new_dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::truncate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::truncate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int do_truncate(
@@ -611,11 +593,9 @@ event_response_t linux_filetracer::truncate_file_cb(drakvuf_t drakvuf, drakvuf_t
 
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::allocate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::allocate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_fallocate(
@@ -637,13 +617,11 @@ event_response_t linux_filetracer::allocate_file_cb(drakvuf_t drakvuf, drakvuf_t
     params.args["length"] = std::to_string(length);
     if (get_file_info(drakvuf, info, &params, file_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* ---------------FILE ATTRIBUTES CHANGE CALLBACK------- */
 
-event_response_t linux_filetracer::chmod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::chmod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     static int chmod_common(
@@ -662,11 +640,9 @@ event_response_t linux_filetracer::chmod_file_cb(drakvuf_t drakvuf, drakvuf_trap
     params.args["new_mode"] = parse_flags(new_mode, linux_file_modes, this->m_output_format);
     if (get_path_info(drakvuf, info, &params, path_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::chown_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::chown_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     static int chown_common(
@@ -687,11 +663,9 @@ event_response_t linux_filetracer::chown_file_cb(drakvuf_t drakvuf, drakvuf_trap
     params.args["new_gid"] = std::to_string(new_gid);
     if (get_path_info(drakvuf, info, &params, path_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::utimes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::utimes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /* int vfs_utimes(
         const struct path *path,
@@ -714,7 +688,7 @@ event_response_t linux_filetracer::utimes_file_cb(drakvuf_t drakvuf, drakvuf_tra
     if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &time_sec))
     {
         PRINT_DEBUG("[FILETRACER] Failed to read timespec64\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     linux_data params;
@@ -723,11 +697,9 @@ event_response_t linux_filetracer::utimes_file_cb(drakvuf_t drakvuf, drakvuf_tra
 
     if (get_path_info(drakvuf, info, &params, path_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::access_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::access_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // static long do_faccessat(
     //     int dfd,
@@ -747,13 +719,11 @@ event_response_t linux_filetracer::access_file_cb(drakvuf_t drakvuf, drakvuf_tra
 
     if (!params.filename.empty())
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* ---------------DIRECTORY OPERATIONS CALLBACK--------- */
 
-event_response_t linux_filetracer::mkdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::mkdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_mkdir(
@@ -783,11 +753,9 @@ event_response_t linux_filetracer::mkdir_cb(drakvuf_t drakvuf, drakvuf_trap_info
 
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::rmdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::rmdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_rmdir(
@@ -811,11 +779,9 @@ event_response_t linux_filetracer::rmdir_cb(drakvuf_t drakvuf, drakvuf_trap_info
     linux_data params;
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::chdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::chdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     void set_fs_pwd(
@@ -831,11 +797,9 @@ event_response_t linux_filetracer::chdir_cb(drakvuf_t drakvuf, drakvuf_trap_info
     linux_data params;
     if (get_path_info(drakvuf, info, &params, path_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::chroot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::chroot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     void set_fs_root(
@@ -851,13 +815,11 @@ event_response_t linux_filetracer::chroot_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     linux_data params;
     if (get_path_info(drakvuf, info, &params, path_struct))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* ---------------LINK OPEARTIONS CALLBACK-------------- */
 
-event_response_t linux_filetracer::link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_link(
@@ -887,17 +849,15 @@ event_response_t linux_filetracer::link_file_cb(drakvuf_t drakvuf, drakvuf_trap_
     std::string link_name = tmp ?: "";
     g_free(tmp);
     if (link_name.empty())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     linux_data params;
     params.args["link_name"] = link_name;
     if (get_dentry_info(drakvuf, info, &params, old_dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::unlink_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::unlink_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_unlink(
@@ -923,11 +883,9 @@ event_response_t linux_filetracer::unlink_file_cb(drakvuf_t drakvuf, drakvuf_tra
     linux_data params;
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::symbolic_link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::symbolic_link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int vfs_symlink(
@@ -957,11 +915,9 @@ event_response_t linux_filetracer::symbolic_link_file_cb(drakvuf_t drakvuf, drak
     g_free(tmp);
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_filetracer::read_link_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_filetracer::read_link_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // int vfs_readlink(
     //     struct dentry *dentry,
@@ -979,8 +935,6 @@ event_response_t linux_filetracer::read_link_cb(drakvuf_t drakvuf, drakvuf_trap_
 
     if (get_dentry_info(drakvuf, info, &params, dentry_addr))
         print_info(drakvuf, info, &params);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linux_filetracer::linux_filetracer(drakvuf_t drakvuf, output_format_t output) : pluginex(drakvuf, output)

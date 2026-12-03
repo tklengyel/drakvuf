@@ -307,18 +307,17 @@ static std::vector<std::pair<addr_t, gdt_entry_t>> enumerate_gdt(vmi_instance_t 
 /**
  * This is the callback of the fwpkclnt.sys function FwpmCalloutAdd0.
 */
-static event_response_t wfp_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wfp_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<rootkitmon*>(info->trap->data);
     report(drakvuf, plugin->format, "Function", "Called", "FwpmCalloutAdd0");
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  * This is the callback of the memory trap.
  * If an instruction writes into the page where HalPrivateDispatchTable located, this callback is executed.
 */
-static event_response_t halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<rootkitmon*>(info->trap->data);
     // Table size is unknown, assume 0x100 bytes
@@ -326,14 +325,12 @@ static event_response_t halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_
     {
         report(drakvuf, plugin->format, "SystemStruct", "Modified", "HalPrivateDispatchTable");
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t check_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void check_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = GetTrapPlugin<rootkitmon>(info);
     plugin->check_ci(drakvuf, info);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void initialize_ci_checks(drakvuf_t drakvuf, rootkitmon* plugin, const rootkitmon_config* config)
@@ -736,7 +733,7 @@ void rootkitmon::check_filter_callbacks(drakvuf_t drakvuf)
  *  Callback to check if EFLAGS.SMAP were edited. If we've reached this point, MSR_LSTAR was changed and we've been redirected
  *  to custom syscall callback instead of default.
  */
-event_response_t rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
     vmi_lock_guard vmi(drakvuf);
@@ -751,22 +748,20 @@ event_response_t rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
         // Release memory hook. If EFLAGS.SMAP wasn't set at this point, we don't need this bp anymore
         plugin->rop_hooks.erase(info->trap->breakpoint.addr);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  *  Callback to check if MSR_LSTAR were edited to redirect syscall to a custom user-defined callback,
  *  it's the first point before setting FLAGS.SMAP(AC) to disable SMAP technology before syscall
  */
-event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
 
     PRINT_DEBUG("[ROOTKITMON] LSTAR: %lx -> %lx\n", plugin->msr_lstar[info->vcpu], info->reg->value);
     if (plugin->msr_lstar[info->vcpu] == info->reg->value)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     {
@@ -789,7 +784,7 @@ event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
         if (VMI_SUCCESS == vmi_read_va(vmi, info->reg->value, 4, sizeof(instr), (void*)&instr, nullptr) && instr == 0xc3) // ret (C3)
         {
             PRINT_DEBUG("[ROOTKITMON] LSTAR: Skip modification by PatchGuard\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -810,11 +805,9 @@ event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         delete trap_;
     });
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
 
@@ -828,8 +821,6 @@ event_response_t rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         report(drakvuf, plugin->format, "SecurityFeature", "Disabled", "CR4.SMAP");
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 std::unique_ptr<libhook::ManualHook> rootkitmon::register_profile_hook(drakvuf_t drakvuf, const char* profile, const char* dll_name,

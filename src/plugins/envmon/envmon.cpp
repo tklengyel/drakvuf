@@ -186,7 +186,7 @@ static const std::map<uint64_t, std::string> define_dos_device_flags
     { DDD_NO_BROADCAST_SYSTEM,   "DDD_NO_BROADCAST_SYSTEM" }
 };
 
-static event_response_t trap_SspipGetUserName_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_SspipGetUserName_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
@@ -201,10 +201,9 @@ static event_response_t trap_SspipGetUserName_cb(drakvuf_t drakvuf, drakvuf_trap
         keyval("ExtendedNameFormat", fmt::Nval(ex_name_fmt)),
         keyval("ExtendedNameFormatStr", fmt::Qstr(ex_name_fmt_str))
     );
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_DefineDosDeviceW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DefineDosDeviceW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
@@ -239,27 +238,23 @@ static event_response_t trap_DefineDosDeviceW_cb(drakvuf_t drakvuf, drakvuf_trap
 
     vmi_free_unicode_str(device_name_us);
     vmi_free_unicode_str(target_path_us);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_GetComputerNameW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_GetComputerNameW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
     fmt::print(p->m_output_format, "envmon", drakvuf, info);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_IsNativeVhdBoot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_IsNativeVhdBoot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
     fmt::print(p->m_output_format, "envmon", drakvuf, info);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_GetComputerNameExW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_GetComputerNameExW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
@@ -274,10 +269,9 @@ static event_response_t trap_GetComputerNameExW_cb(drakvuf_t drakvuf, drakvuf_tr
         keyval("NameType", fmt::Nval(name_type)),
         keyval("NameTypeStr", fmt::Qstr(name_type_str))
     );
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_GetAdaptersAddresses_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_GetAdaptersAddresses_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
@@ -288,11 +282,9 @@ static event_response_t trap_GetAdaptersAddresses_cb(drakvuf_t drakvuf, drakvuf_
         keyval("Family", fmt::Qstr(family)),
         flagsval("Flags", std::move(flags))
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t trap_WNetGetProviderNameW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_WNetGetProviderNameW_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto p = get_trap_plugin<envmon>(info);
 
@@ -300,7 +292,6 @@ static event_response_t trap_WNetGetProviderNameW_cb(drakvuf_t drakvuf, drakvuf_
     fmt::print(p->m_output_format, "envmon", drakvuf, info,
         keyval("NetType", fmt::Nval(net_type))
     );
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static win_ver_t get_win_ver(drakvuf_t drakvuf)

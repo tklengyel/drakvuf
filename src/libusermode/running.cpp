@@ -245,7 +245,7 @@ static bool request_function_page(drakvuf_t drakvuf, drakvuf_trap_info_t* info, 
  * requested hook.
  */
 static
-event_response_t hook_process_cb(
+void hook_process_cb(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
@@ -256,7 +256,7 @@ event_response_t hook_process_cb(
     if (userhook_plugin->injection_mode && rh_data->inject_in_progress)
     {
         if (!drakvuf_check_return_context(drakvuf, info, rh_data->target_process_pid, rh_data->target_process_tid, rh_data->target_process_rsp))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         // Back from the injected call: the thread continues with its registers from before it (a new injection in
         // this callback is then busy and waits for a later hit)
@@ -266,7 +266,7 @@ event_response_t hook_process_cb(
     else
     {
         if (proc_data.pid != rh_data->target_process_pid)
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
     }
 
     userhook_plugin->decrement_injection_in_progress_count(proc_data);
@@ -280,13 +280,13 @@ event_response_t hook_process_cb(
         if (!get_dll_base(drakvuf, rh_data->target_process, rh_data->dll_name, &dll_base))
         {
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         if (!drakvuf_get_process_dtb(drakvuf, rh_data->target_process, &rh_data->target_process_dtb))
         {
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         ACCESS_CONTEXT(ctx,
@@ -296,7 +296,7 @@ event_response_t hook_process_cb(
         if (!get_func_addr(drakvuf, ctx, dll_base, rh_data->func_name, &rh_data->func_addr))
         {
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -310,14 +310,14 @@ event_response_t hook_process_cb(
             {
                 // We have already tried requesting page fault, so nothing more we can do.
                 userhook_plugin->remove_running_trap(drakvuf, info->trap);
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             }
 
             // Otherwise request page fault, exit and wait for hook_process_cb to be hit again.
             if (request_function_page(drakvuf, info, vmi, userhook_plugin, rh_data, proc_data))
-                return VMI_EVENT_RESPONSE_NONE;
+                return;
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -336,18 +336,17 @@ event_response_t hook_process_cb(
         rh_data_t::free_trap(trap);
 
     userhook_plugin->remove_running_trap(drakvuf, info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static
-event_response_t wait_for_target_process_cb(
+void wait_for_target_process_cb(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     rh_data_t* rh_data = static_cast<rh_data_t*>(info->trap->data);
     // Wait for target_process.
     if (info->proc_data.pid != rh_data->target_process_pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     userhook* userhook_plugin = rh_data->userhook_plugin;
 
@@ -358,7 +357,7 @@ event_response_t wait_for_target_process_cb(
     if (!thread)
     {
         userhook_plugin->remove_running_trap(drakvuf, info->trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     addr_t rip = 0;
@@ -368,13 +367,13 @@ event_response_t wait_for_target_process_cb(
         if (VMI_SUCCESS != vmi_read_addr_va(vmi, thread + userhook_plugin->offsets[KTHREAD_TRAPFRAME], 0, &trap_frame))
         {
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         if (VMI_SUCCESS != vmi_read_addr_va(vmi, trap_frame + userhook_plugin->offsets[KTRAP_FRAME_RIP], 0, &rip))
         {
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     } // Unlock vmi.
 
@@ -392,7 +391,6 @@ event_response_t wait_for_target_process_cb(
         rh_data_t::free_trap(trap);
 
     userhook_plugin->remove_running_trap(drakvuf, info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 

@@ -253,14 +253,12 @@ void win_procdump2::start_dump_process(vmi_pid_t pid)
  *                               Hook handlers                               *
  *****************************************************************************/
 
-event_response_t win_procdump2::delay_execution_cb(drakvuf_t,
+void win_procdump2::delay_execution_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     // TODO It is possible that all threads in System process at PASSIVE_LEVEL
     if (4 == info->attached_proc_data.pid)
         return dispatcher(info);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* NOTE Used to capture context switch
@@ -271,7 +269,7 @@ event_response_t win_procdump2::delay_execution_cb(drakvuf_t,
  *
  * The syscall hook works better. We capture KiDeliverApc.
  */
-event_response_t win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* info)
+void win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     std::string proc_name{info->attached_proc_data.name};
     if (proc_name.find("lsass")    != std::string::npos ||
@@ -286,8 +284,6 @@ event_response_t win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* i
     {
         return dispatcher(info);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 bool win_procdump2::dispatch_wakeup(drakvuf_trap_info_t* info,
@@ -322,7 +318,7 @@ bool win_procdump2::dispatch_wakeup(drakvuf_trap_info_t* info,
  *
  * We should add such processes to queue of processes to terminate.
  */
-event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
+void win_procdump2::terminate_process_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     PROCDUMP2_DEBUG(info, "NtTerminateProcess(%#lx)",
@@ -334,20 +330,18 @@ event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
 
     /* Check if current thread is a active one. */
     if (dispatch_wakeup(info, this->active))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     /* Check if current thread is a pending one */
     if (dispatch_wakeup(info, this->pending))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     /* The host process could become a target one. So dispatch wake up first. */
     if (is_handled_process(info->attached_proc_data.pid))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if ( dispatch_new(info) )
-        return VMI_EVENT_RESPONSE_NONE;
-
-    return VMI_EVENT_RESPONSE_NONE;
+        return;
 }
 
 /* Hook target process address space removal to prevent kernel panic while
@@ -360,7 +354,7 @@ event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
  * The solution is to inject delay execution call until "MmCopyVirtualMemory"
  * finish.
  */
-event_response_t win_procdump2::clean_process_memory_cb(drakvuf_t,
+void win_procdump2::clean_process_memory_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     std::shared_ptr<win_procdump2_ctx> ctx = get_active_task(info);
@@ -381,15 +375,13 @@ event_response_t win_procdump2::clean_process_memory_cb(drakvuf_t,
             PROCDUMP2_DEBUG_CTX(info, ctx, "\t> Working thread finished.");
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*****************************************************************************
  *                               Dispatchers                                 *
  *****************************************************************************/
 
-event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
+void win_procdump2::dispatcher(drakvuf_trap_info_t* info)
 {
     if (drakvuf_lookup_injection(drakvuf, info))
         drakvuf_remove_injection(drakvuf, info);
@@ -398,7 +390,7 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
     if (drakvuf_lookup_injection(drakvuf, info))
     {
         PROCDUMP2_DEBUG(info, "Thread busy with another injection");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     this->restored_rsp = 0;
@@ -406,14 +398,14 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
     {
         dispatch_active(info, ctx);
         this->restored_rsp = 0;
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     /* Check if there is something to processes. */
     if (!is_plugin_active())
     {
         PROCDUMP2_DEBUG(info, "Nothing to dispatch");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     /* Search first pending task. */
@@ -428,7 +420,7 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
     if (info->proc_data.pid != info->attached_proc_data.pid)
     {
         PROCDUMP2_DEBUG(info, "Skip thread attached to other process");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     for (auto it = this->pending.cbegin(), next_it = it; it != this->pending.cend(); it = next_it)
@@ -437,12 +429,9 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
         auto ctx = it->second;
         if (dispatch_pending(info, ctx))
         {
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
-
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void win_procdump2::dispatch_active(drakvuf_trap_info_t* info, std::shared_ptr<win_procdump2_ctx> ctx)
@@ -1137,7 +1126,7 @@ bool win_procdump2::dispatch_new_get_target_info(drakvuf_trap_info_t* info,
      *
      * If this true:
      * - Don't create new task.
-     * - Return VMI_EVENT_RESPONSE_NONE.
+     * - Return without changing the thread.
      * - Current process continue execution of NtTerminateProcess.
      * - Target process would resume.
      * - Target process would be suspended with the plug-in.

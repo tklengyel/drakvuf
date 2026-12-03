@@ -134,15 +134,6 @@ static std::string get_selfpath()
     }
 }
 
-static event_response_t get_ret_val()
-{
-    // Using PyEval_GetGlobals would probably be nicer, but it returned nullptr
-    auto module = PyImport_AddModule("__main__");
-    auto retval = PyLong_AsSize_t(PyObject_GetAttrString(module, "retval"));
-    PRINT_DEBUG("retval: %lu\n", retval);
-    return static_cast<event_response_t>(retval);
-}
-
 // The build layout differs: libdrakvuf.py is next to the repl binary in
 // librepl/ (autotools) or in src/librepl/ (meson).
 static bool repl_python_init()
@@ -200,12 +191,12 @@ static void repl_init(drakvuf_t drakvuf)
     PyObject_SetAttrString(module, "drakvuf", PyLong_FromVoidPtr(static_cast<void*>(drakvuf)));
 }
 
-event_response_t repl_start(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void repl_start(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // The trap fires on every CR3 write. Once an interrupt was requested do not
     // open another prompt, so that the drakvuf loop can end.
     if (drakvuf_is_interrupted(drakvuf))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     repl_init(drakvuf);
 
@@ -220,10 +211,9 @@ event_response_t repl_start(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         ss << "trap_info = cast(" << static_cast<void*>(info) << ", POINTER(libdrakvuf.drakvuf_trap_info_t))\n";
 
         // pass repl_start to python
-        ss << "trap_cb = CFUNCTYPE(libdrakvuf.event_response_t, libdrakvuf.drakvuf_t, POINTER(libdrakvuf.drakvuf_trap_info_t))\n";
+        ss << "trap_cb = CFUNCTYPE(None, libdrakvuf.drakvuf_t, POINTER(libdrakvuf.drakvuf_trap_info_t))\n";
         ss << "repl_start = cast(" << reinterpret_cast<void*>(repl_start) << ", trap_cb)\n";
         ss << "drakvuf = cast(" << reinterpret_cast<void*>(drakvuf) << ", libdrakvuf.drakvuf_t)\n";
-        ss << "retval = " << reinterpret_cast<int>(VMI_EVENT_RESPONSE_NONE) << "\n";
 
         PRINT_DEBUG("setting up variables:\n%s", ss.str().c_str());
 
@@ -237,7 +227,6 @@ event_response_t repl_start(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 __repl_banner = """REPL ready to go, enjoy hacking!
 trap_info contains current trap info structure
 drakvuf contains drakvuf_t pointer
-retval contains event return code, which you can overwrite
 to go back to drakvuf loop use exit()
 to stop drakvuf use libdrakvuf.drakvuf_interrupt(drakvuf, 1) and then exit()"""
 __repl_shell = None
@@ -270,6 +259,4 @@ if __repl_shell is not None:
 else:
     IPython.embed(colors='neutral', banner2=__repl_banner)
 )PY");
-
-    return get_ret_val();
 }

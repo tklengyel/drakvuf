@@ -120,7 +120,7 @@
 #include "private.h"
 #include "cpuidmon.h"
 
-event_response_t cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
 
     cpuidmon* s = (cpuidmon*)info->trap->data;
@@ -157,8 +157,6 @@ event_response_t cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         if ( hide )
             drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
     }
-
-    return 0;
 }
 
 /* ----------------------------------------------------- */

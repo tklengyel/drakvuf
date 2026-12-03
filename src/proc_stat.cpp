@@ -114,7 +114,7 @@
  */
 static std::map<std::pair<vmi_pid_t, uint32_t>, uint64_t> stats;
 
-static event_response_t cr3_cb(__attribute__((unused)) drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void cr3_cb(__attribute__((unused)) drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto key = std::make_pair(info->proc_data.pid, info->proc_data.tid);
     auto search = stats.find(key);
@@ -122,8 +122,6 @@ static event_response_t cr3_cb(__attribute__((unused)) drakvuf_t drakvuf, drakvu
         ++stats[key];
     else
         stats[key] = 1;
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static drakvuf_t drakvuf = NULL;

@@ -305,33 +305,17 @@ static bool refresh_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
 }
 
 /*
- * A trap callback (a plugin's, libusermode's, the injector's) answers only VMI_EVENT_RESPONSE_NONE: registers change
- * through drakvuf_set_registers; emulation, view switches, single-stepping and the other LibVMI responses belong to
- * libdrakvuf, which could not keep the thread ownership rules for them. Anything else aborts.
- */
-static void check_trap_response(drakvuf_trap_info_t* trap_info, event_response_t rsp)
-{
-    if (!rsp)
-        return;
-    fprintf(stderr, "[LIBDRAKVUF] FATAL: trap '%s' answered with event response flags 0x%x: trap callbacks answer"
-        " VMI_EVENT_RESPONSE_NONE and change registers with drakvuf_set_registers, other responses are not"
-        " supported\n", trap_info->trap->name ?: "?", (unsigned int)rsp);
-    abort();
-}
-
-/*
  * Call a trap's callback (every trap type). Its changes in info->regs are undone when it returns, so the other
  * callbacks of the event see the registers of the event: a change it asked for with drakvuf_set_registers waits for
  * the end of the event (apply_registers); one it made without asking is a plugin bug and aborts.
  */
-static event_response_t call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     unsigned int vcpu = trap_info->vcpu < MAX_DRAKVUF_VCPU ? trap_info->vcpu : 0;
     x86_registers_t before = *trap_info->regs;
     drakvuf->set_registers_called[vcpu] = false;
 
-    event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
-    check_trap_response(trap_info, rsp);
+    trap_info->trap->cb(drakvuf, trap_info);
 
     if (memcmp(&before, trap_info->regs, sizeof(before)))
     {
@@ -343,7 +327,6 @@ static event_response_t call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* tra
         }
         *trap_info->regs = before;
     }
-    return rsp;
 }
 
 /*
@@ -415,7 +398,7 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 copy_proc_data_from_priv(&trap_info.proc_data, &pass->proc_data);
                 copy_proc_data_from_priv(&trap_info.attached_proc_data, &pass->attached_proc_data);
 
-                rsp |= call_trap_cb(drakvuf, &trap_info);
+                call_trap_cb(drakvuf, &trap_info);
             }
 
             loop = loop->next;
@@ -579,11 +562,10 @@ static bool lazy_disarm_on_guard(drakvuf_t drakvuf, addr_t gfn)
  * Call a breakpoint callback (real or simulated INT3). With the active callback check, only the injection's
  * own traps run in a thread an injection owns.
  */
-static event_response_t call_active_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+static void call_active_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
-    if ( !drakvuf_is_active_callback(drakvuf, trap_info) )
-        return 0;
-    return call_trap_cb(drakvuf, trap_info);
+    if ( drakvuf_is_active_callback(drakvuf, trap_info) )
+        call_trap_cb(drakvuf, trap_info);
 }
 
 /* This hits on the first access on a page, so not in singlestep yet */
@@ -663,7 +645,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 (trap->memaccess.access & event->mem_event.out_access))
             {
                 trap_info.trap = trap;
-                rsp |= call_trap_cb(drakvuf, &trap_info);
+                call_trap_cb(drakvuf, &trap_info);
             }
 
             loop = loop->next;
@@ -685,7 +667,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                     trap_info.trap = (drakvuf_trap_t*)loop->data;
 
                     loop = loop->next;
-                    rsp |= call_active_trap_cb(drakvuf, &trap_info);
+                    call_active_trap_cb(drakvuf, &trap_info);
                 }
             }
         }
@@ -877,7 +859,7 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
             while (loop)
             {
                 trap_info.trap = (drakvuf_trap_t*)loop->data;
-                rsp |= call_active_trap_cb(drakvuf, &trap_info);
+                call_active_trap_cb(drakvuf, &trap_info);
                 loop = loop->next;
             }
         }
@@ -983,7 +965,7 @@ static event_response_t _cr3_cb(drakvuf_t drakvuf, vmi_event_t* event)
         {
             trap_info.trap = (drakvuf_trap_t*)loop->data;
 
-            rsp |= call_trap_cb(drakvuf, &trap_info);
+            call_trap_cb(drakvuf, &trap_info);
             loop = loop->next;
         }
         drakvuf->in_callback = 0;
@@ -1068,7 +1050,7 @@ static event_response_t _cr4_cb(drakvuf_t drakvuf, vmi_event_t* event)
     while (loop)
     {
         trap_info.trap = (drakvuf_trap_t*)loop->data;
-        rsp |= call_trap_cb(drakvuf, &trap_info);
+        call_trap_cb(drakvuf, &trap_info);
         loop = loop->next;
     }
     drakvuf->in_callback = 0;
@@ -1118,7 +1100,7 @@ static event_response_t _debug_cb(drakvuf_t drakvuf, vmi_event_t* event)
         while (loop)
         {
             trap_info.trap = (drakvuf_trap_t*)loop->data;
-            rsp |= call_trap_cb(drakvuf, &trap_info);
+            call_trap_cb(drakvuf, &trap_info);
             loop = loop->next;
         }
         drakvuf->in_callback = 0;
@@ -1167,7 +1149,7 @@ static event_response_t _msr_cb(drakvuf_t drakvuf, vmi_event_t* event)
         while (loop)
         {
             trap_info.trap = (drakvuf_trap_t*)loop->data;
-            rsp |= call_trap_cb(drakvuf, &trap_info);
+            call_trap_cb(drakvuf, &trap_info);
             loop = loop->next;
         }
         drakvuf->in_callback = 0;
@@ -1217,7 +1199,7 @@ static event_response_t _cpuid_cb(drakvuf_t drakvuf, vmi_event_t* event)
         while (loop)
         {
             trap_info.trap = (drakvuf_trap_t*)loop->data;
-            rsp |= call_trap_cb(drakvuf, &trap_info);
+            call_trap_cb(drakvuf, &trap_info);
             loop = loop->next;
         }
         drakvuf->in_callback = 0;
@@ -1267,7 +1249,7 @@ static event_response_t io_cb(vmi_instance_t vmi, vmi_event_t* event)
     while (loop)
     {
         trap_info.trap = (drakvuf_trap_t*)loop->data;
-        rsp |= call_trap_cb(drakvuf, &trap_info);
+        call_trap_cb(drakvuf, &trap_info);
         loop = loop->next;
     }
     drakvuf->in_callback = 0;

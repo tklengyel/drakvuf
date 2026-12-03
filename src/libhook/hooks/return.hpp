@@ -185,12 +185,12 @@ auto ReturnHook::create(drakvuf_t drakvuf, drakvuf_trap_info* info, cb_wrapper_t
     trap->type = BREAKPOINT;
     trap->ah_cb = nullptr;
     trap->ttl = ttl;
-    trap->cb = [](drakvuf_t drakvuf, drakvuf_trap_info_t* info) -> event_response_t
+    trap->cb = [](drakvuf_t drakvuf, drakvuf_trap_info_t* info) -> void
     {
         // The breakpoint sits on the return address, so it can also be hit by another thread or process
         // returning to it, or by a recursive call: only call back for the call this hook was created for.
         if (!GetTrapParams(info)->verifyResultCallParams(drakvuf, info))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         return GetTrapHook<ReturnHook>(info)->callback_(drakvuf, info);
     };
 

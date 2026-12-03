@@ -105,6 +105,6 @@
 #ifndef CPUIDMON_PRIVATE_H
 #define CPUIDMON_PRIVATE_H
 
-event_response_t cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #endif

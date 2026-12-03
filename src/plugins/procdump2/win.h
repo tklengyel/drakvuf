@@ -198,13 +198,13 @@ private:
     uint32_t                version_information{0};
 
     /* Hook handlers */
-    event_response_t deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t terminate_process_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t delay_execution_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t clean_process_memory_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void terminate_process_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void delay_execution_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void clean_process_memory_cb(drakvuf_t, drakvuf_trap_info_t*);
 
     /* Dispatchers */
-    event_response_t dispatcher(drakvuf_trap_info_t*);
+    void dispatcher(drakvuf_trap_info_t*);
     void dispatch_active(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     bool dispatch_new(drakvuf_trap_info_t*);
     bool dispatch_pending(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);

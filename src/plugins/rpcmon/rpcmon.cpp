@@ -346,7 +346,7 @@ static std::optional<rpc_message_t> parse_RPC_MESSAGE(drakvuf_t drakvuf, drakvuf
     return r;
 }
 
-event_response_t rpcmon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void rpcmon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     auto params = libhook::GetTrapParams<RpcmonReturnHookData>(info);
 
@@ -408,20 +408,18 @@ event_response_t rpcmon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap
 
     auto hookID = make_hook_id(info, params->target_rsp);
     ret_hooks.erase(hookID);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+static void usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     auto plugin = (rpcmon*)target->plugin;
 
     if (target->pid != info->attached_proc_data.pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto vmi = vmi_lock_guard(drakvuf);
     vmi_v2pcache_flush(vmi, info->regs->cr3);
@@ -430,14 +428,14 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
     if (!ret_addr)
     {
         PRINT_DEBUG("[RPCMON-USER] Failed to read return address from the stack.\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     addr_t ret_paddr;
     if ( VMI_SUCCESS != vmi_pagetable_lookup(vmi, info->regs->cr3, ret_addr, &ret_paddr) )
     {
         PRINT_DEBUG("[RPCMON-USER] Failed to lookup page table for return address.\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     std::vector<uint64_t> arguments;
@@ -457,8 +455,6 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
 
     auto hookID = make_hook_id(info, params->target_rsp);
     plugin->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void on_dll_discovered(drakvuf_t drakvuf, std::string const& dll_name, const dll_view_t* dll, void* extra)

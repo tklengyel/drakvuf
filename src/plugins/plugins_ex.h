@@ -489,7 +489,7 @@ inline drakvuf_trap_t* breakpoint_by_pid_searcher::operator()(drakvuf_t drakvuf,
 class pluginex : public plugin
 {
 public:
-    typedef event_response_t(*hook_cb_t)(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    typedef void(*hook_cb_t)(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     typedef void(*ah_cb_t)(drakvuf_t drakvuf, drakvuf_trap_t* trap);
 
     pluginex(drakvuf_t drakvuf, output_format_t output);
@@ -715,7 +715,7 @@ libhook::cb_wrapper_t pluginex::wrap_plugin_cb(Callback cb)
     {
         // we have a member function pointer, we need to wrap it in a lambda
         // to call it with "this" as an additional argument
-        return [=](auto&& ...args) -> event_response_t
+        return [=](auto&& ...args) -> void
         {
             return std::invoke(cb, static_cast<typename class_type<Callback>::type*>(this), args...);
         };

@@ -145,7 +145,7 @@ struct duplicate_result_t : public call_result_t
     uint32_t options = 0;
 };
 
-static event_response_t ntduplicateobject_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void ntduplicateobject_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     //Loads a pointer to the plugin, which is responsible for the trap
     auto plugin = get_trap_plugin<objmon>(info);
@@ -155,7 +155,7 @@ static event_response_t ntduplicateobject_ret_cb(drakvuf_t drakvuf, drakvuf_trap
 
     //Verifies that the params we got above (preset by the previous trap) match the trap_information this cb got called with.
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto vmi = vmi_lock_guard(drakvuf);
     ACCESS_CONTEXT(ctx,
@@ -168,7 +168,7 @@ static event_response_t ntduplicateobject_ret_cb(drakvuf_t drakvuf, drakvuf_trap
     if (VMI_SUCCESS != vmi_read_addr(vmi, &ctx, &target_handle))
     {
         PRINT_DEBUG("[OBJMON] Failed to read HANDLE at %#lx\n", params->target_handle_va);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     fmt::print(plugin->format, "objmon", drakvuf, info,
@@ -185,16 +185,14 @@ static event_response_t ntduplicateobject_ret_cb(drakvuf_t drakvuf, drakvuf_trap
     //Deletes this trap from the list of existing traps traps
     //Additionally removes the trap and frees the memory
     plugin->destroy_trap(info->trap);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t ntduplicateobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void ntduplicateobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<objmon>(info);
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if ( !ret_addr )
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     //Adds a return hook, a hook which will be called after function completes and returns.
     //Each time registers a trap, which is just for the process at the current step -> specific for the RIP
@@ -207,7 +205,7 @@ static event_response_t ntduplicateobject_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     if (!trap)
     {
         PRINT_DEBUG("[OBJMON] Could not create NtDuplicateObject return hook\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     //After the trap got constructed, enrich its details already with some information we already (and just) know here (at this point).
@@ -229,8 +227,6 @@ static event_response_t ntduplicateobject_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     params->desired_access = drakvuf_get_function_argument(drakvuf, info, 5);
     params->handle_attributes = drakvuf_get_function_argument(drakvuf, info, 6);
     params->options = drakvuf_get_function_argument(drakvuf, info, 7);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*
@@ -258,7 +254,7 @@ struct ckey
     };
 };
 
-static event_response_t obcreateobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void obcreateobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
 
     auto o = get_trap_plugin<objmon>(info);
@@ -274,15 +270,13 @@ static event_response_t obcreateobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
 
     auto vmi = vmi_lock_guard(drakvuf);
     if (VMI_SUCCESS != vmi_read_32(vmi, &ctx, &ckey.key))
-        return 0;
+        return;
 
     auto key = std::string(ckey._key, 4);
 
     fmt::print(o->format, "objmon", drakvuf, info,
         keyval("Key", fmt::Qstr(key))
     );
-
-    return 0;
 }
 
 /* ----------------------------------------------------- */

@@ -138,7 +138,7 @@ static bool setup_exitthread_stack(injector_t injector, x86_registers_t* regs)
 
 }
 
-static event_response_t wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
     if (drakvuf_get_thread(drakvuf,
@@ -149,7 +149,6 @@ static event_response_t wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_
         remove_exit_wait_trap(injector);
         drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 event_response_t handle_win_exitthread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)

@@ -172,7 +172,7 @@ static std::array<uint8_t, 32> ssdtmon_sha256_calc(drakvuf_t drakvuf, addr_t add
     return out;
 }
 
-event_response_t write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     ssdtmon* s = (ssdtmon*)info->trap->data;
 
@@ -196,7 +196,6 @@ event_response_t write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             );
         }
     }
-    return 0;
 }
 
 static bool get_driver_base(drakvuf_t drakvuf, ssdtmon* plugin, const char* driver_name, addr_t* base)

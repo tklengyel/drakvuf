@@ -108,18 +108,16 @@
 #include "clipboardmon.h"
 #include "plugins/output_format.h"
 
-static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     clipboardmon* c = static_cast<clipboardmon*>(info->trap->data);
 
     fmt::print(c->format, "clipboardmon", drakvuf, info);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static bool register_trap( drakvuf_t drakvuf, json_object* profile_json, const char* function_name,
     drakvuf_trap_t* trap,
-    event_response_t(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
+    void(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
 {
     addr_t func_rva = 0;
     if ( !json_get_symbol_rva(drakvuf, profile_json, function_name, &func_rva) )

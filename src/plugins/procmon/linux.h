@@ -136,15 +136,15 @@ public:
     std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>> ret_hooks;
 
     /* Callbacks */
-    event_response_t execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Return callbacks */
-    event_response_t execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t send_signal_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t kernel_clone_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void send_signal_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void kernel_clone_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Filter file */
     std::unordered_set<std::string> filter;

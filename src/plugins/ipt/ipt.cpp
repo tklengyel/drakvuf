@@ -171,7 +171,7 @@ void ipt_vcpu::flush(uint64_t offset)
     }
 }
 
-event_response_t ipt::cr3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ipt::cr3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto& vcpu = this->vcpus[info->vcpu];
 
@@ -179,18 +179,14 @@ event_response_t ipt::cr3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     vcpu.annotate(pack_payload(PTW_CURRENT_CR3, info->regs->cr3));
     vcpu.annotate(pack_payload(PTW_CURRENT_TID, info->proc_data.tid));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ipt::catchall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ipt::catchall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto& vcpu = this->vcpus[info->vcpu];
 
     vcpu.flush(info->regs->vmtrace_pos);
     vcpu.annotate(pack_payload(PTW_EVENT_ID, info->event_uid));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 ipt::ipt(drakvuf_t drakvuf, const ipt_config& config, output_format_t output)
