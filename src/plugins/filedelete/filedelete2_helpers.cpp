@@ -139,38 +139,39 @@ void free_resources(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     filedelete* f = injector->f;
 
     f->injections.erase(injector);
-    f->closing_handles[std::make_pair(injector->target_pid, injector->target_tid)] = true;
     free_pool(f->pools, injector->pool);
 
     // One could not restore all registers at once like this:
-    //     memcpy(info->regs, &injector->saved_regs, sizeof(x86_registers_t)),
+    //     memcpy(&regs, &injector->saved_regs, sizeof(x86_registers_t)),
     // because thus kernel structures could be affected.
     // For example on Windows 7 x64 GS BASE stores pointer to KPCR. If save
     // GS BASE on vCPU0 and start injections Windows scheduler could switch
     // thread to other vCPU1. After restoring all registers vCPU1's GS BASE
     // would point to KPCR of vCPU0.
-    info->regs->rax = injector->saved_regs.rax;
-    info->regs->rcx = injector->saved_regs.rcx;
-    info->regs->rdx = injector->saved_regs.rdx;
-    info->regs->rbx = injector->saved_regs.rbx;
-    info->regs->rbp = injector->saved_regs.rbp;
-    info->regs->rsp = injector->saved_regs.rsp;
-    info->regs->rdi = injector->saved_regs.rdi;
-    info->regs->rsi = injector->saved_regs.rsi;
-    info->regs->r8 = injector->saved_regs.r8;
-    info->regs->r9 = injector->saved_regs.r9;
-    info->regs->r10 = injector->saved_regs.r10;
-    info->regs->r11 = injector->saved_regs.r11;
-    info->regs->r12 = injector->saved_regs.r12;
-    info->regs->r13 = injector->saved_regs.r13;
-    info->regs->r14 = injector->saved_regs.r14;
-    info->regs->r15 = injector->saved_regs.r15;
+    injector->regs.rax = injector->saved_regs.rax;
+    injector->regs.rcx = injector->saved_regs.rcx;
+    injector->regs.rdx = injector->saved_regs.rdx;
+    injector->regs.rbx = injector->saved_regs.rbx;
+    injector->regs.rbp = injector->saved_regs.rbp;
+    injector->regs.rsp = injector->saved_regs.rsp;
+    injector->regs.rdi = injector->saved_regs.rdi;
+    injector->regs.rsi = injector->saved_regs.rsi;
+    injector->regs.r8 = injector->saved_regs.r8;
+    injector->regs.r9 = injector->saved_regs.r9;
+    injector->regs.r10 = injector->saved_regs.r10;
+    injector->regs.r11 = injector->saved_regs.r11;
+    injector->regs.r12 = injector->saved_regs.r12;
+    injector->regs.r13 = injector->saved_regs.r13;
+    injector->regs.r14 = injector->saved_regs.r14;
+    injector->regs.r15 = injector->saved_regs.r15;
 
-    info->regs->rip = injector->saved_regs.rip;
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rip = injector->saved_regs.rip;
+    injector->regs.rsp = injector->saved_regs.rsp;
+    drakvuf_set_registers(drakvuf, info, &injector->regs); // a refused change is reported by libdrakvuf
 
     drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
     injector->bp = nullptr;
+    g_free(injector->filename);
     g_free(injector->buffer);
     g_free(injector);
 }
@@ -178,17 +179,17 @@ void free_resources(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[3] = {};
     init_int_argument(&args[0], 0); // NonPagedPool
     init_int_argument(&args[1], BYTES_TO_READ);
     init_int_argument(&args[2], 0);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3))
         return false;
 
-    info->regs->rip = injector->f->exallocatepool_va;
+    injector->regs.rip = injector->f->exallocatepool_va;
 
     injector->bp->cb = exallocatepool_cb;
 
@@ -198,7 +199,7 @@ bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_inst
 bool inject_memcpy(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     injector->bytes_to_read = std::min(injector->file_size - injector->file_offset, BYTES_TO_READ);
 
@@ -207,10 +208,10 @@ bool inject_memcpy(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t 
     init_int_argument(&args[1], injector->view_base);
     init_int_argument(&args[2], injector->bytes_to_read);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3))
         return false;
 
-    info->regs->rip = injector->f->memcpy_va;
+    injector->regs.rip = injector->f->memcpy_va;
     injector->bp->cb = memcpy_cb;
 
     return true;
@@ -219,16 +220,16 @@ bool inject_memcpy(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t 
 bool inject_close_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[1] = {};
 
     init_int_argument(&args[0], injector->section_handle);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 1))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 1))
         return false;
 
-    info->regs->rip = injector->f->close_handle_va;
+    injector->regs.rip = injector->f->close_handle_va;
     injector->bp->cb = close_handle_cb;
 
     return true;
@@ -237,17 +238,17 @@ bool inject_close_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_insta
 bool inject_unmapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[2] = {};
 
     init_int_argument(&args[0], 0xffffffffffffffff); // current process pseudo handle
     init_int_argument(&args[1], injector->view_base);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 2))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 2))
         return false;
 
-    info->regs->rip = injector->f->unmapview_va;
+    injector->regs.rip = injector->f->unmapview_va;
     injector->bp->cb = unmapview_cb;
 
     return true;
@@ -256,7 +257,7 @@ bool inject_unmapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance
 bool inject_mapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[10] = {};
     uint64_t base = 0;
@@ -275,13 +276,13 @@ bool inject_mapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t
     init_int_argument   (&args[8], 0); // AllocationType
     init_int_argument   (&args[9], 2); // Win32Protect
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 10))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 10))
         return false;
 
     injector->mapview.base = args[2].data_on_stack;
     injector->mapview.size = args[6].data_on_stack;
 
-    info->regs->rip = injector->f->mapview_va;
+    injector->regs.rip = injector->f->mapview_va;
     injector->bp->cb = mapview_cb;
 
     return true;
@@ -290,7 +291,7 @@ bool inject_mapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t
 bool inject_createsection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[7] = {};
     handle_t section_handle = 0;
@@ -305,12 +306,12 @@ bool inject_createsection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_inst
     init_int_argument(&args[5], 0x8000000); // AllocationAttributes = SEC_COMMIT
     init_int_argument(&args[6], injector->handle); // FileHandle
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 7))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 7))
         return false;
 
     injector->createsection.handle = args[0].data_on_stack;
 
-    info->regs->rip = injector->f->createsection_va;
+    injector->regs.rip = injector->f->createsection_va;
     injector->bp->cb = injected_createsection_cb;
 
     return true;
@@ -319,7 +320,7 @@ bool inject_createsection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_inst
 bool inject_queryinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[5] = {};
     struct IO_STATUS_BLOCK_32 io_status_block_32 = {};
@@ -335,12 +336,12 @@ bool inject_queryinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance
     init_int_argument(&args[3], sizeof(dev_info));
     init_int_argument(&args[4], FileStandardInformation);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 5))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5))
         return false;
 
     injector->queryinfo.out = args[2].data_on_stack;
 
-    info->regs->rip = injector->f->queryinfo_va;
+    injector->regs.rip = injector->f->queryinfo_va;
     injector->bp->cb = queryinfo_cb;
 
     return true;
@@ -349,7 +350,7 @@ bool inject_queryinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance
 bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, wrapper_t* injector)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = injector->saved_regs.rsp;
+    injector->regs.rsp = injector->saved_regs.rsp;
 
     struct argument args[5] = {};
     struct IO_STATUS_BLOCK_32 io_status_block_32 = {};
@@ -365,7 +366,7 @@ bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_in
     init_int_argument(&args[3], sizeof(dev_info));
     init_int_argument(&args[4], FileFsDeviceInformation);
 
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 5))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5))
         return false;
 
     injector->queryvolumeinfo.out = args[2].data_on_stack;
@@ -385,7 +386,7 @@ bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_in
         return false;
     }
 
-    info->regs->rip = injector->f->queryvolumeinfo_va;
+    injector->regs.rip = injector->f->queryvolumeinfo_va;
 
     return true;
 }
