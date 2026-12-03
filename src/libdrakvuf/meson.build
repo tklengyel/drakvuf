@@ -18,6 +18,8 @@ libdrakvuf = static_library('drakvuf',
     'win.c',
 
     include_directories : incdir,
+    # may use the LibVMI calls that libdrakvuf.h poisons for plugins
+    c_args : '-DLIBDRAKVUF_INTERNAL',
     dependencies : [glib, libvmi, jsonc],
     link_with : xen_helper,
     link_args : hardened_link_args

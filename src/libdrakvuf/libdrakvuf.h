@@ -853,12 +853,27 @@ bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 
 /*
- * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault).
+ * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault, which
+ * plugins cannot use: it is poisoned below).
  * BUSY: the thread belongs to another injection, or this event's vCPU already has a page fault pending (a second
  * one would fail with EBUSY in Xen).
  */
 drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t va,
     uint32_t error_code);
+
+/*
+ * Guest memory and vCPU register writes for plugins (LibVMI's vmi_write* and vmi_set_vcpureg* are poisoned below).
+ * info is the callback the write comes from; BUSY when it is refused (a foreign callback: the thread belongs to an
+ * injection), FAILED
+ * when the write itself fails. info may be NULL only outside trap callbacks (e.g. a plugin's constructor): a write inside
+ * a callback without its info aborts DRAKVUF.
+ */
+drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
+    size_t count, const void* buf);
+/* Set a register of the callback's vCPU right away (vmi_set_vcpureg) */
+drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_info_t* info, reg_t reg, uint64_t value);
+/* Map guest pages read-only (vmi_mmap_guest with PROT_READ; a writable mapping is not available to plugins) */
+status_t drakvuf_mmap_guest_ro(drakvuf_t drakvuf, const access_context_t* ctx, size_t num_pages, void** access_ptrs);
 
 #define DRAKVUF_IPT_BRANCH_EN (1 << 0)
 #define DRAKVUF_IPT_TRACE_OS  (1 << 1)
@@ -917,6 +932,28 @@ typedef enum
 
 #ifdef __cplusplus
 }
+#endif
+
+/*
+ * Plugins change the guest only through libdrakvuf (see "Thread ownership" above), which knows who owns the thread:
+ * LibVMI's calls that change guest memory, vCPU state, events, views or the VM itself do not compile outside
+ * libdrakvuf and libinjector (built with LIBDRAKVUF_INTERNAL).
+ */
+#ifndef LIBDRAKVUF_INTERNAL
+#pragma GCC poison vmi_request_page_fault vmi_set_vcpureg vmi_set_vcpuregs drakvuf_set_vcpu_gprs
+#pragma GCC poison vmi_write vmi_write_va vmi_write_pa vmi_write_ksym
+#pragma GCC poison vmi_write_8 vmi_write_8_va vmi_write_8_pa vmi_write_8_ksym
+#pragma GCC poison vmi_write_16 vmi_write_16_va vmi_write_16_pa vmi_write_16_ksym
+#pragma GCC poison vmi_write_32 vmi_write_32_va vmi_write_32_pa vmi_write_32_ksym
+#pragma GCC poison vmi_write_64 vmi_write_64_va vmi_write_64_pa vmi_write_64_ksym
+#pragma GCC poison vmi_write_addr vmi_write_addr_va vmi_write_addr_pa vmi_write_addr_ksym
+#pragma GCC poison vmi_mmap_guest vmi_mmap_guest_pa vmi_mmap_guest_pfns
+#pragma GCC poison vmi_pause_vm vmi_resume_vm vmi_destroy
+#pragma GCC poison vmi_register_event vmi_clear_event vmi_swap_events vmi_step_event
+#pragma GCC poison vmi_set_mem_event vmi_set_mem_event_range
+#pragma GCC poison vmi_toggle_single_step_vcpu vmi_stop_single_step_vcpu vmi_shutdown_single_step
+#pragma GCC poison vmi_slat_create vmi_slat_destroy vmi_slat_switch vmi_slat_change_gfn vmi_slat_control
+#pragma GCC poison vmi_slat_set_domain_state
 #endif
 
 #endif
