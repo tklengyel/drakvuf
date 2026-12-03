@@ -979,10 +979,9 @@ bool win_fileextractor::inject_queryvolumeinfo(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 5> args{};
     struct IO_STATUS_BLOCK_32 io_status_block_32 = {};
@@ -1013,10 +1012,9 @@ bool win_fileextractor::inject_queryinfo(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 5> args{};
     struct IO_STATUS_BLOCK_32 io_status_block_32 = {};
@@ -1047,10 +1045,9 @@ bool win_fileextractor::inject_createsection(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 7> args{};
     handle_t section_handle = 0;
@@ -1080,10 +1077,9 @@ bool win_fileextractor::inject_mapview(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 10> args{};
     uint64_t base = 0;
@@ -1118,10 +1114,9 @@ bool win_fileextractor::inject_allocate_pool(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 3> args{};
     init_int_argument(&args[0], 0); // NonPagedPool
@@ -1141,13 +1136,12 @@ bool win_fileextractor::inject_memcpy(drakvuf_trap_info_t* info,
     vmi_instance_t vmi,
     task_t& task)
 {
-    // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     task.bytes_to_read = std::min(task.file_size - task.file_offset, BYTES_TO_READ);
 
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    // Remove stack arguments and home space from previous injection
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 3> args{};
     init_int_argument(&args[0], task.pool);
@@ -1168,10 +1162,9 @@ bool win_fileextractor::inject_unmapview(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 2> args{};
 
@@ -1192,10 +1185,9 @@ bool win_fileextractor::inject_close_handle(drakvuf_trap_info_t* info,
     task_t& task)
 {
     // Remove stack arguments and home space from previous injection
-    info->regs->rsp = task.target.regs.rsp;
-
     x86_registers_t regs;
     memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = task.target.regs.rsp;
 
     std::array<argument, 1> args{};
 
@@ -1765,7 +1757,7 @@ void win_fileextractor::free_resources(drakvuf_trap_info_t* info, task_t& task)
         "pid %d, name '''%s''', stage %d\n"
         , task.target.ret_pid, task.filename.data()
         , (int)task.stage());
-    drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &task.target.regs, true);
+    drakvuf_set_registers(drakvuf, info, &task.target.regs);
     free_pool(task.pool);
 }
 

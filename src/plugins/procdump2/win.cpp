@@ -401,9 +401,11 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
         return VMI_EVENT_RESPONSE_NONE;
     }
 
+    this->restored_rsp = 0;
     if (auto ctx = continues_task(info))
     {
         dispatch_active(info, ctx);
+        this->restored_rsp = 0;
         return VMI_EVENT_RESPONSE_NONE;
     }
 
@@ -1317,7 +1319,7 @@ void win_procdump2::allocate_pool(
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 3> args{};
     init_int_argument(&args[0], 0); // NonPagedPool
@@ -1341,7 +1343,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx, addr_t addr, size_t size)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     uint64_t read_bytes = 0;
     std::array<argument, 7> args{};
@@ -1372,7 +1374,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
 void win_procdump2::get_irql(drakvuf_trap_info_t* info, std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     // TODO We should check if CR8 probing would be sufficient and leave comment here.
     if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, nullptr, 0, current_irql_va, ctx->working.set_stack_marker()))
@@ -1392,7 +1394,7 @@ void win_procdump2::lookup_process(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 2> args{};
     addr_t process = 0;
@@ -1420,7 +1422,7 @@ void win_procdump2::deref_process(drakvuf_trap_info_t* info,
     g_assert(ctx->referenced_process_base);
 
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
 
@@ -1443,7 +1445,7 @@ void win_procdump2::resume(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], ctx->target_process_base());
@@ -1473,7 +1475,7 @@ void win_procdump2::suspend(drakvuf_trap_info_t* info,
     return_ctx& ret_ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], task_ctx->target_process_base());
@@ -1497,7 +1499,7 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
     uint16_t msec)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 3> args{};
     int64_t interval = -10000 * static_cast<int64_t>(msec);
@@ -1521,6 +1523,13 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
 /*****************************************************************************
  *                                 Routines                                  *
  *****************************************************************************/
+
+void win_procdump2::injection_regs(drakvuf_trap_info_t* info, x86_registers_t* regs)
+{
+    memcpy(regs, info->regs, sizeof(x86_registers_t));
+    if (this->restored_rsp)
+        regs->rsp = this->restored_rsp;
+}
 
 std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_info_t* info)
 {
@@ -1553,7 +1562,7 @@ std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_in
                 * This is crucial because lots of injections could exhaust the
                 * kernel stack.
                 */
-            info->regs->rsp = ctx->working.regs.rsp;
+            this->restored_rsp = ctx->working.regs.rsp;
             return ctx;
         }
     }
@@ -1832,7 +1841,7 @@ void win_procdump2::read_vm(addr_t dtb,
 
 void win_procdump2::restore(drakvuf_trap_info_t* info, return_ctx& ctx)
 {
-    drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &ctx.regs, true);
+    drakvuf_set_registers(drakvuf, info, &ctx.regs);
     ctx.restored = true;
 }
 

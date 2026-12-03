@@ -258,7 +258,9 @@ event_response_t hook_process_cb(
         if (!drakvuf_check_return_context(drakvuf, info, rh_data->target_process_pid, rh_data->target_process_tid, rh_data->target_process_rsp))
             return VMI_EVENT_RESPONSE_NONE;
 
-        memcpy(info->regs, &rh_data->regs, sizeof(x86_registers_t));
+        // Back from the injected call: the thread continues with its registers from before it (a new injection in
+        // this callback is then busy and waits for a later hit)
+        drakvuf_set_registers(drakvuf, info, &rh_data->regs);
         rh_data->inject_in_progress = false;
     }
     else

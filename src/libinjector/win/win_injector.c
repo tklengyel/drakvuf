@@ -242,7 +242,7 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
         base_injector->step+=1;
 
     base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, base_injector, event);
+    return handle_gprs_registers(drakvuf, info, event, true);
 }
 
 static event_response_t wait_for_crash_of_target_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -535,7 +535,7 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         base_injector->step+=1;
 
     base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, base_injector, event);
+    return handle_gprs_registers(drakvuf, info, event, true);
 
 }
 
@@ -786,7 +786,6 @@ injector_t initialize_injector(
     injector->error_code.string = "<UNKNOWN>";
     injector->base_injector.step = STEP1;
     injector->base_injector.step_override = false;
-    injector->base_injector.set_gprs_only = true;
     return injector;
 
 error:

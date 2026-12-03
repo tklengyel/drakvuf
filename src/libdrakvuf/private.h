@@ -283,6 +283,8 @@ struct drakvuf
      * 2. One plug-in injects function call and other one reads modified registers.
      */
     bool vmi_response_set_registers[MAX_DRAKVUF_VCPU];
+    /* The running callback called drakvuf_set_registers (accepted or not) */
+    bool set_registers_called[MAX_DRAKVUF_VCPU];
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)

@@ -145,10 +145,12 @@ event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_
     bool is32 = (pm != VMI_PM_IA32E);
 
     constexpr int EXCEPTION_CONTINUE_EXECUTION = 0;
-    info->regs->rip = saved_rip;
-    info->regs->rsp += (is32 ? 4 : 8);
-    info->regs->rax = EXCEPTION_CONTINUE_EXECUTION;
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    x86_registers_t regs = *info->regs;
+    regs.rip = saved_rip;
+    regs.rsp += (is32 ? 4 : 8);
+    regs.rax = EXCEPTION_CONTINUE_EXECUTION;
+    drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* Bring the target's page in: the target waits for the page fault, for a later call (busy now), or failed */
