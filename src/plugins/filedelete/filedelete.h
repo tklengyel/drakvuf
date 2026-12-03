@@ -191,9 +191,12 @@ public:
     // * `true` means pools is free;
     // * `false` otherwise.
     std::map<addr_t, bool> pools;
+    // Threads in an injection of this plugin (reading a file)
     std::map<std::pair<addr_t, uint32_t>, handled_t> closing_handles;
     // The injections in progress, freed at exit if one has not ended
     std::set<filedelete_ns::wrapper_t*> injections;
+    // Thread -> the event (event_uid) in which its last injection ended
+    std::map<std::pair<addr_t, uint32_t>, uint64_t> finished_event;
 };
 
 #endif
