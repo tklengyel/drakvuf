@@ -790,7 +790,8 @@ event_response_t mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             goto err;
         }
 
-        addr_t pool = find_pool(injector->f->pools);
+        // The injection keeps its pool for all the chunks of the file
+        addr_t pool = injector->pool ?: find_pool(injector->f->pools);
         if (!pool)
         {
             if (inject_allocate_pool(drakvuf, info, vmi, injector))
@@ -875,10 +876,11 @@ event_response_t exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     if (info->regs->rax)
     {
-        injector->f->pools[info->regs->rax] = true;
+        injector->f->pools[info->regs->rax] = false; // in use by this injection until free_resources
 
+        // The view is mapped: copy the chunk
         injector->pool = info->regs->rax;
-        if (inject_unmapview(drakvuf, info, vmi, injector))
+        if (inject_memcpy(drakvuf, info, vmi, injector))
         {
             injector->target_rsp = info->regs->rsp;
             return VMI_EVENT_RESPONSE_SET_REGISTERS;
@@ -1120,6 +1122,7 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     {
         injector->target_rsp = info->regs->rsp;
         *response = VMI_EVENT_RESPONSE_SET_REGISTERS;
+        f->injections.insert(injector);
         return START_READFILE_SUCCEED;
     }
 
@@ -1390,10 +1393,10 @@ static event_response_t close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
 
     auto file_info = f->files.find({info->attached_proc_data.pid, handle});
-    const auto reason = file_info->second.second;
-
     if ( f->files.end() == file_info )
         return VMI_EVENT_RESPONSE_NONE;
+
+    const auto reason = file_info->second.second;
 
     uint64_t handle_count = 1;
     if (get_file_object_handle_count(drakvuf, info, f, handle, &handle_count))
@@ -1575,6 +1578,16 @@ filedelete::~filedelete()
      */
     for (unsigned long i = 0; i < sizeof(traps)/sizeof(traps[0]); ++i)
         drakvuf_remove_trap(drakvuf, &traps[i], nullptr);
+
+    // The stop timed out with a thread still in an injection: it is left with the injection's registers
+    for (auto injector : injections)
+    {
+        fprintf(stderr, "[FILEDELETE] thread %d:%d left in an injection reading a file\n",
+            injector->target_pid, injector->target_tid);
+        drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
+        g_free(injector->buffer);
+        g_free(injector);
+    }
     delete[] offsets;
 }
 
