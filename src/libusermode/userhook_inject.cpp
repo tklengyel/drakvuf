@@ -204,7 +204,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         PRINT_DEBUG("[USERHOOK] Premature stop\n");
         if (dll_meta->in_progress)
         {
-            drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &dll_meta->regs, true);
+            drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
             dll_meta->in_progress = false;
         }
         return VMI_EVENT_RESPONSE_NONE;
@@ -268,7 +268,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
     PRINT_DEBUG("[USERHOOK] Done, flag DLL as hooked\n");
     if (dll_meta->in_progress)
     {
-        drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &dll_meta->regs, true);
+        drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
         dll_meta->in_progress = false;
     }
     dll_meta->v.is_hooked = true;

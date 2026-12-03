@@ -256,8 +256,9 @@ drakvuf_mutate_status_t inject_function_call(
     uint64_t* stack_marker) NOEXCEPT;
 
 /*
- * Set up the stack for a call in regs (a copy of the callback's registers, returned with SET_REGISTERS by the
- * plugin), for plugins that inject without inject_function_call: BUSY in a thread another injection holds.
+ * Set up the stack for a call in regs (a copy of the callback's registers, which the plugin then passes to
+ * drakvuf_set_registers), for plugins that inject without inject_function_call. BUSY, with the guest untouched: another
+ * injection holds the thread, or the registers cannot change in this event.
  */
 drakvuf_mutate_status_t inject_setup_stack(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,

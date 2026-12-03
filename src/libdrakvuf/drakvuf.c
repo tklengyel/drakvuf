@@ -128,6 +128,8 @@ void drakvuf_set_lazy_disarm(drakvuf_t drakvuf, uint32_t hits)
 
 /* Changes refused in threads owned by an injection (drakvuf_foreign_change_refused), summed up at drakvuf_close */
 static uint64_t refused_changes;
+/* Register changes refused because another callback of the same event changed the registers first */
+static uint64_t register_collisions;
 
 void drakvuf_close(drakvuf_t drakvuf, const bool pause)
 {
@@ -137,6 +139,9 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
     if (refused_changes)
         fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " change(s) refused in threads owned by an injection\n",
             refused_changes);
+    if (register_collisions)
+        fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " register change(s) refused: another callback of the event changed"
+            " them first\n", register_collisions);
 
     drakvuf_lock_and_get_vmi(drakvuf);
 
@@ -1181,7 +1186,7 @@ bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* re
 // GS BASE on vCPU0 and start injections Windows scheduler could switch
 // thread to other vCPU1. After restoring all registers vCPU1's GS BASE
 // would point to KPCR of vCPU0.
-void drakvuf_copy_gpr_registers(x86_registers_t* dst, x86_registers_t* src)
+void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src)
 {
     dst->rax = src->rax;
     dst->rcx = src->rcx;
@@ -1202,42 +1207,47 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, x86_registers_t* src)
     dst->rip = src->rip;
 }
 
-bool drakvuf_vmi_response_set_gpr_registers(
-    drakvuf_t drakvuf,
-    drakvuf_trap_info_t* info,
-    x86_registers_t* regs,
-    bool immediate)
+drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+    const x86_registers_t* regs)
 {
-    bool res;
+    drakvuf_mutate_status_t res = DRAKVUF_MUTATE_BUSY;
 
     drakvuf_lock_and_get_vmi(drakvuf);
-    if (drakvuf_is_foreign_callback(drakvuf, info))
-    {
+    if (info->vcpu < MAX_DRAKVUF_VCPU)
+        drakvuf->set_registers_called[info->vcpu] = true;
+
+    if (info->vcpu >= MAX_DRAKVUF_VCPU)
+        res = DRAKVUF_MUTATE_FAILED;
+    else if (drakvuf_is_foreign_callback(drakvuf, info))
         // The thread belongs to an exclusive injection (the sample's injector): no other changes
-        drakvuf_foreign_change_refused(info, "drakvuf_vmi_response_set_gpr_registers");
-        res = false;
-    }
+        drakvuf_foreign_change_refused(info, "register change");
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
     {
-        PRINT_DEBUG(
-            "[LIBDRAKVUF] [%ld] Failed to set registers."
-            " Registers modification been requested beforehand.\n",
+        register_collisions++;
+        PRINT_DEBUG("[LIBDRAKVUF] [%ld] Registers not changed: another callback of this event changes them\n",
             info->event_uid);
-        res = false;
     }
     else
     {
         drakvuf->vmi_response_set_registers[info->vcpu] = true;
         drakvuf_copy_gpr_registers(&drakvuf->regs_modified[info->vcpu], regs);
-
-        if (immediate)
-            drakvuf_copy_gpr_registers(info->regs, regs);
-
-        res = true;
+        // The rest of the callback sees the change (undone for the other callbacks when it returns)
+        drakvuf_copy_gpr_registers(info->regs, regs);
+        res = DRAKVUF_MUTATE_OK;
     }
     drakvuf_release_vmi(drakvuf);
 
     return res;
+}
+
+bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    if (info->vcpu >= MAX_DRAKVUF_VCPU || drakvuf_is_foreign_callback(drakvuf, info))
+        return true;
+    drakvuf_lock_and_get_vmi(drakvuf);
+    bool busy = drakvuf->vmi_response_set_registers[info->vcpu];
+    drakvuf_release_vmi(drakvuf);
+    return busy;
 }
 
 /* A thread's key in the injection table */

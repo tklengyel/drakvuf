@@ -232,7 +232,7 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!base_injector->step_override)
         base_injector->step += 1;
 
-    return event;
+    return handle_gprs_registers(drakvuf, info, event);
 }
 
 static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)

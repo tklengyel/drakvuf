@@ -825,16 +825,19 @@ typedef enum
 } drakvuf_mutate_status_t;
 
 bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* regs) NOEXCEPT;
-void drakvuf_copy_gpr_registers(x86_registers_t* dst, x86_registers_t* src);
-/* This function is used to delay registers modification on injections.
- * This fixes two issues:
- * 1. Two plug-ins injects function call or modify registers.
- * 2. One plug-in injects function call and other one reads modified registers.
+void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src);
+/*
+ * Change the general purpose registers (and rip) of the callback's vCPU. The change is applied when the event
+ * returns, once per vCPU and event; the rest of the callback sees it in info->regs, the other callbacks of the event
+ * see the registers as they were. This is the only way a trap callback changes registers: answering
+ * VMI_EVENT_RESPONSE_SET_REGISTERS, or changing info->regs without calling this, aborts DRAKVUF.
+ * BUSY: refused, nothing changes (a foreign callback: the thread belongs to an injection; or another callback of
+ * this event changes the registers already). The refusals are counted and summed up when DRAKVUF exits.
+ * A change made in the event that ends the loop (drakvuf_interrupt, e.g. the injector's last step) is in place when
+ * the loop returns.
  */
-bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf,
-    drakvuf_trap_info_t* info,
-    x86_registers_t* regs,
-    bool immediate);
+drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+    const x86_registers_t* regs);
 /* The plug-in is called "active" if it injects function call. */
 bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
@@ -845,11 +848,15 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
  * is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it only when
  * no other injection is in progress there. A callback of another trap in an owned thread ("foreign") still runs and
  * observes the thread, but libdrakvuf refuses every change it makes to it, the same way as a change that collides
- * with another callback of the same event: drakvuf_vmi_response_set_gpr_registers fails, inject_function_call,
- * inject_setup_stack and drakvuf_request_page_fault return DRAKVUF_MUTATE_BUSY. Plugins need no checks of their own:
- * they handle a refused change like any other one.
+ * with another callback of the same event: its calls return DRAKVUF_MUTATE_BUSY (drakvuf_set_registers,
+ * drakvuf_request_page_fault, inject_function_call, inject_setup_stack, drakvuf_write, drakvuf_set_vcpu_reg). Plugins
+ * need no checks of their own: they handle a refused change like any other one.
  */
 bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+#ifdef LIBDRAKVUF_INTERNAL
+/* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
+bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+#endif
 void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 
 /*
