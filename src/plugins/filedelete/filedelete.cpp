@@ -104,6 +104,7 @@
 
 #include <glib.h>
 #include <inttypes.h>
+#include <unistd.h>
 #include <cassert>
 #include <sstream>
 #include <string>
@@ -315,7 +316,8 @@ static void save_file_metadata(filedelete* f,
     file_extraction_reason_t reason,
     size_t file_size,
     uint64_t fo_flags,
-    uint32_t ntstatus = 0)
+    uint32_t ntstatus = 0,
+    bool complete = true)
 {
     char* file = NULL;
     if ( asprintf(&file, "%s/file.%06d.metadata", f->dump_folder, sequence_number) < 0 )
@@ -345,7 +347,7 @@ static void save_file_metadata(filedelete* f,
 
     if (!ntstatus)
     {
-        json_object_object_add(jobj, "FullReadSuccess", json_object_new_boolean(TRUE));
+        json_object_object_add(jobj, "FullReadSuccess", json_object_new_boolean(complete));
     }
     else
     {
@@ -362,6 +364,100 @@ static void save_file_metadata(filedelete* f,
         file_size, fo_flags, sequence_number);
 }
 
+/*
+ * The file's size (FileSize of the FSRTL_ADVANCED_FCB_HEADER that FsContext points to): the section holds whole pages,
+ * so without it a dump ends at the page boundary. 0 if unknown.
+ */
+static uint64_t get_file_size(filedelete* f, vmi_instance_t vmi, addr_t file, access_context_t* ctx)
+{
+    if (!f->fcb_filesize_known)
+        return 0;
+
+    addr_t fscontext = 0;
+    ctx->addr = file + f->fsctx_offset;
+    if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &fscontext) || !fscontext)
+        return 0;
+
+    uint64_t size = 0;
+    ctx->addr = fscontext + f->fcb_filesize_offset;
+    if (VMI_FAILURE == vmi_read_64(vmi, ctx, &size))
+        return 0;
+    return size;
+}
+
+/* The dump of one control area as it is written */
+struct ca_dump_t
+{
+    FILE* fp;
+    uint64_t file_size;     // of the file, 0 if unknown
+    size_t extent;          // end of the last page written
+    uint64_t pages_read;    // pages written below file_size
+};
+
+/* Whether the segment of the control area points back to it and its size matches its PTEs */
+static bool control_area_valid(filedelete* f, vmi_instance_t vmi, access_context_t* ctx, addr_t control_area)
+{
+    addr_t segment = 0;
+    addr_t test = 0;
+    uint32_t test2 = 0;
+
+    ctx->addr = control_area + f->offsets[CONTROL_AREA_SEGMENT];
+    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &segment) )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_CONTROLAREA];
+    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_SIZEOFSEGMENT];
+    if ( VMI_FAILURE == vmi_read_64(vmi, ctx, &test) )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_TOTALNUMBEROFPTES];
+    if ( VMI_FAILURE == vmi_read_32(vmi, ctx, &test2) )
+        return false;
+
+    return test == (static_cast<addr_t>(test2) * 4096);
+}
+
+/*
+ * Whether a prototype PTE holds its page in memory: valid, or not valid but in transition (Prototype 0,
+ * Transition 1): the page is on the standby or modified list, e.g. written data not yet on the disk.
+ */
+static bool pte_holds_page(addr_t pte)
+{
+    return ENTRY_PRESENT(1, pte) || ((pte & MMPTE_TRANSITION) && !(pte & MMPTE_PROTOTYPE));
+}
+
+/* Write the pages of a subsection (ptes PTEs from base) that are in memory at offset of the dump */
+static void dump_subsection(filedelete* f, vmi_instance_t vmi, access_context_t* ctx, addr_t base, uint32_t ptes,
+    addr_t offset, ca_dump_t* dump)
+{
+    for (addr_t ptecount = 0; ptecount < ptes; ptecount++)
+    {
+        addr_t fileoffset = offset + ptecount * 0x1000;
+
+        addr_t pte = 0;
+        ctx->addr = base + f->mmpte_size * ptecount;
+        if ( VMI_FAILURE == vmi_read(vmi, ctx, f->mmpte_size, &pte, NULL) )
+            break;
+
+        if ( !pte_holds_page(pte) )
+            continue;
+
+        uint8_t page[4096];
+        if ( VMI_FAILURE == vmi_read_pa(vmi, VMI_BIT_MASK(12, 48) & pte, 4096, &page, NULL) )
+            continue;
+
+        if ( fseek(dump->fp, fileoffset, SEEK_SET) || !fwrite(page, 4096, 1, dump->fp) )
+            continue;
+
+        dump->extent = MAX(dump->extent, fileoffset + 4096);
+        if (!dump->file_size || fileoffset < dump->file_size)
+            dump->pages_read++;
+    }
+}
+
 static void extract_ca_file(filedelete* f,
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
@@ -370,32 +466,15 @@ static void extract_ca_file(filedelete* f,
     access_context_t* ctx,
     const char* filename,
     uint64_t fo_flags,
-    file_extraction_reason_t reason)
+    file_extraction_reason_t reason,
+    bool data_section,
+    uint64_t file_size)
 {
     addr_t subsection = control_area + f->control_area_size;
-    addr_t segment = 0;
-    addr_t test = 0;
-    uint32_t test2 = 0;
-    size_t filesize = 0;
+    addr_t data_offset = 0;
+    unsigned int subsections = 0;
 
-    /* Check whether subsection points back to the control area */
-    ctx->addr = control_area + f->offsets[CONTROL_AREA_SEGMENT];
-    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &segment) )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_CONTROLAREA];
-    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_SIZEOFSEGMENT];
-    if ( VMI_FAILURE == vmi_read_64(vmi, ctx, &test) )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_TOTALNUMBEROFPTES];
-    if ( VMI_FAILURE == vmi_read_32(vmi, ctx, &test2) )
-        return;
-
-    if ( test != (static_cast<addr_t>(test2) * 4096) )
+    if ( !control_area_valid(f, vmi, ctx, control_area) )
         return;
 
     const int curr_sequence_number = ++f->sequence_number;
@@ -404,14 +483,15 @@ static void extract_ca_file(filedelete* f,
     if ( asprintf(&file, "%s/file.%06d.mm", f->dump_folder, curr_sequence_number) < 0 )
         return;
 
-    FILE* fp = fopen(file, "w");
+    ca_dump_t dump = { .fp = fopen(file, "w"), .file_size = file_size, .extent = 0, .pages_read = 0 };
     free(file);
-    if (!fp)
+    if (!dump.fp)
         return;
 
     while (subsection)
     {
         /* Check whether subsection points back to the control area */
+        addr_t test = 0;
         ctx->addr = subsection + f->offsets[SUBSECTION_CONTROLAREA];
         if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
             break;
@@ -435,42 +515,36 @@ static void extract_ca_file(filedelete* f,
         /*
          * The offset into the file is stored implicitely
          * based on the PTE's location within the Subsection.
+         *
+         * The subsections of a data section follow one another through the file: one starts where the previous one
+         * ends. Their StartingSector is not in 512-byte sectors (Windows 10: the second subsection of a data section
+         * has 256 for 1 MiB), so it is not used for them.
          */
-        addr_t subsection_offset = static_cast<addr_t>(start) * 0x200;
-        addr_t ptecount;
-        for (ptecount=0; ptecount < ptes; ptecount++)
-        {
-            addr_t pteoffset = base + f->mmpte_size * ptecount;
-            addr_t fileoffset = subsection_offset + ptecount * 0x1000;
+        dump_subsection(f, vmi, ctx, base, ptes, data_section ? data_offset : static_cast<addr_t>(start) * 0x200, &dump);
+        data_offset += static_cast<addr_t>(ptes) * 0x1000;
 
-            addr_t pte = 0;
-            ctx->addr = pteoffset;
-            if ( VMI_FAILURE == vmi_read(vmi, ctx, f->mmpte_size, &pte, NULL) )
-                break;
-
-            if ( ENTRY_PRESENT(1, pte) )
-            {
-                uint8_t page[4096];
-
-                if ( VMI_FAILURE == vmi_read_pa(vmi, VMI_BIT_MASK(12, 48) & pte, 4096, &page, NULL) )
-                    continue;
-
-                if ( !fseek ( fp, fileoffset, SEEK_SET ) )
-                {
-                    if ( fwrite(page, 4096, 1, fp) )
-                        filesize = MAX(filesize, fileoffset + 4096);
-                }
-            }
-        }
-
+        // A data section larger than one subsection (1 MiB on Windows 10) continues in the next ones
         ctx->addr = subsection + f->offsets[SUBSECTION_NEXTSUBSECTION];
-        if ( !vmi_read_addr(vmi, ctx, &subsection) )
+        if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &subsection) || ++subsections >= MAX_SUBSECTIONS )
             break;
     }
 
-    fclose(fp);
+    /*
+     * Pages are whole: cut the dump to the file's size. Pages not resident in the section are holes of zeros, so the
+     * dump is complete only if every page up to the size was read.
+     */
+    bool complete = true;
+    if (file_size)
+    {
+        if (dump.extent > file_size && !ftruncate(fileno(dump.fp), file_size))
+            dump.extent = file_size;
+        complete = dump.pages_read >= (file_size + 4095) / 4096;
+    }
 
-    save_file_metadata(f, drakvuf, info, curr_sequence_number, control_area, filename, reason, filesize, fo_flags);
+    fclose(dump.fp);
+
+    save_file_metadata(f, drakvuf, info, curr_sequence_number, control_area, filename, reason, dump.extent, fo_flags, 0,
+        complete);
 }
 
 static void extract_file(filedelete* f,
@@ -488,6 +562,8 @@ static void extract_file(filedelete* f,
     addr_t sharedcachemap = 0;
     addr_t imagesection = 0;
 
+    uint64_t file_size = get_file_size(f, vmi, file_pa, ctx);
+
     ctx->addr = file_pa + f->offsets[FILE_OBJECT_SECTIONOBJECTPOINTER];
     if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &sop) )
         return;
@@ -497,7 +573,7 @@ static void extract_file(filedelete* f,
         return;
 
     if ( datasection )
-        extract_ca_file(f, drakvuf, info, vmi, datasection, ctx, filename, fo_flags, reason);
+        extract_ca_file(f, drakvuf, info, vmi, datasection, ctx, filename, fo_flags, reason, true, file_size);
 
     ctx->addr = sop + f->offsets[SECTIONOBJECTPOINTER_SHAREDCACHEMAP];
     if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &sharedcachemap) )
@@ -510,7 +586,7 @@ static void extract_file(filedelete* f,
         return;
 
     if ( imagesection != datasection )
-        extract_ca_file(f, drakvuf, info, vmi, imagesection, ctx, filename, fo_flags, reason);
+        extract_ca_file(f, drakvuf, info, vmi, imagesection, ctx, filename, fo_flags, reason, false, 0);
 }
 
 /*
@@ -1411,6 +1487,11 @@ filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_for
 
     if ( !drakvuf_get_kernel_struct_size(drakvuf, "_CONTROL_AREA", &this->control_area_size) )
         throw -1;
+
+    // Optional: without them a dump of the section ends at a page boundary
+    this->fcb_filesize_known =
+        drakvuf_get_kernel_struct_member_rva(drakvuf, "_FILE_OBJECT", "FsContext", &this->fsctx_offset) &&
+        drakvuf_get_kernel_struct_member_rva(drakvuf, "_FSRTL_ADVANCED_FCB_HEADER", "FileSize", &this->fcb_filesize_offset);
 
     if ( VMI_PM_LEGACY == drakvuf_get_page_mode(drakvuf) )
         this->mmpte_size = 4;
