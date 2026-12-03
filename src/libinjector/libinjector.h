@@ -240,7 +240,13 @@ bool setup_stack_locked(drakvuf_t drakvuf,
     struct argument args[],
     int nb_args) NOEXCEPT;
 
-bool inject_function_call(
+/*
+ * Inject a call of function_addr into the thread of the callback: the stack is set up in regs and the registers are
+ * set when the event returns. The thread belongs to the injection until drakvuf_remove_injection.
+ * BUSY: another injection holds the thread (a plugin's call, the sample's injector), or another callback of this
+ * event already changes the registers. FAILED: the guest memory for the stack could not be written.
+ */
+drakvuf_mutate_status_t inject_function_call(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     x86_registers_t* regs,
@@ -248,6 +254,16 @@ bool inject_function_call(
     int nb_args,
     addr_t function_addr,
     uint64_t* stack_marker) NOEXCEPT;
+
+/*
+ * Set up the stack for a call in regs (a copy of the callback's registers, returned with SET_REGISTERS by the
+ * plugin), for plugins that inject without inject_function_call: BUSY in a thread another injection holds.
+ */
+drakvuf_mutate_status_t inject_setup_stack(drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info,
+    x86_registers_t* regs,
+    struct argument args[],
+    int nb_args) NOEXCEPT;
 
 injector_status_t injector_start_app(drakvuf_t drakvuf,
     vmi_pid_t pid,

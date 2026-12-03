@@ -404,6 +404,8 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     struct memcb_pass* pass = (struct memcb_pass*)event->data;
 
     flush_vmi(drakvuf);
+    if (event->vcpu_id < MAX_DRAKVUF_VCPU)
+        drakvuf->page_fault_pending[event->vcpu_id] = false;
 
     /*
      * The trap may have been removed since in another callback,
@@ -530,7 +532,7 @@ static event_response_t post_mem_idrx_cb(vmi_instance_t vmi, vmi_event_t* event)
 }
 
 /* Start the trap info of a new event: no data of the process yet (fill_event_proc_data) */
-static void init_event_trap_info(drakvuf_trap_info_t* trap_info,
+static void init_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
     proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data,
     vmi_event_t* event)
 {
@@ -540,6 +542,9 @@ static void init_event_trap_info(drakvuf_trap_info_t* trap_info,
 
     trap_info->regs = event->x86_regs;
     trap_info->vcpu = event->vcpu_id;
+    // A new event: the vCPU has no page fault requested yet (drakvuf_request_page_fault)
+    if (event->vcpu_id < MAX_DRAKVUF_VCPU)
+        drakvuf->page_fault_pending[event->vcpu_id] = false;
 }
 
 /*
@@ -600,7 +605,7 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data,
     vmi_event_t* event)
 {
-    init_event_trap_info(trap_info, proc_data, attached_proc_data, event);
+    init_event_trap_info(drakvuf, trap_info, proc_data, attached_proc_data, event);
     fill_event_proc_data(drakvuf, trap_info, proc_data, attached_proc_data);
 }
 
@@ -730,7 +735,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     drakvuf_trap_info_t trap_info;
     proc_data_priv_t proc_data;
     proc_data_priv_t attached_proc_data;
-    init_event_trap_info(&trap_info, &proc_data, &attached_proc_data, event);
+    init_event_trap_info(drakvuf, &trap_info, &proc_data, &attached_proc_data, event);
     /*
      * An access only the guard of a breakpoint page takes (it has no callback) is common and needs no data of the
      * process; _post_mem_cb reads it if a callback for the access has appeared by then.
@@ -945,7 +950,7 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
     drakvuf_trap_info_t trap_info;
     proc_data_priv_t proc_data;
     proc_data_priv_t attached_proc_data;
-    init_event_trap_info(&trap_info, &proc_data, &attached_proc_data, event);
+    init_event_trap_info(drakvuf, &trap_info, &proc_data, &attached_proc_data, event);
     // A lazily armed breakpoint has no traps: no callback runs, so nobody needs the data of the process
     if (s->traps)
         fill_event_proc_data(drakvuf, &trap_info, &proc_data, &attached_proc_data);
@@ -2306,6 +2311,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remapped_gfns = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_remapped_gfn);
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     unsigned int i;
     /*
@@ -2567,7 +2573,10 @@ void close_vmi(drakvuf_t drakvuf)
     if (drakvuf->remove_traps)
         g_hash_table_destroy(drakvuf->remove_traps);
     if (drakvuf->injections_in_progress)
+    {
         g_hash_table_destroy(drakvuf->injections_in_progress);
+        g_hash_table_destroy(drakvuf->exclusive_injections); // created together
+    }
 
     drakvuf->debug = NULL;
     drakvuf->cpuid = NULL;
