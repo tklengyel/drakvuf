@@ -118,7 +118,8 @@
 #include "filedelete.h"
 #include "private.h"
 
-using namespace filedelete;
+namespace filedelete_ns
+{
 using std::ostringstream;
 using std::string;
 
@@ -1355,6 +1356,10 @@ static void register_trap( drakvuf_t drakvuf, const char* syscall_name,
 
     if ( ! drakvuf_add_trap( drakvuf, trap ) ) throw -1;
 }
+
+} // namespace filedelete_ns
+
+using namespace filedelete_ns;
 
 filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_format_t output)
     : drakvuf(drakvuf)

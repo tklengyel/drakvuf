@@ -108,7 +108,8 @@
 
 #include <libinjector/libinjector.h>
 
-using namespace filedelete;
+namespace filedelete_ns
+{
 
 void free_pool(std::map<addr_t, bool>& pools, addr_t va)
 {
@@ -387,3 +388,5 @@ bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_in
 
     return true;
 }
+
+} // namespace filedelete_ns
