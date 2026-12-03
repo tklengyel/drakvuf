@@ -811,6 +811,19 @@ addr_t drakvuf_get_function_return_address(drakvuf_t drakvuf, drakvuf_trap_info_
 bool drakvuf_get_pid_from_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t handle, vmi_pid_t* pid) NOEXCEPT;
 bool drakvuf_get_tid_from_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t handle, uint32_t* tid) NOEXCEPT;
 
+/*
+ * Result of a change a trap callback asks for in the guest: its registers, an injected call, a page fault, a memory
+ * or vCPU register write.
+ */
+typedef enum
+{
+    DRAKVUF_MUTATE_OK,
+    DRAKVUF_MUTATE_BUSY,   /* refused for now, nothing changed: the thread belongs to another injection (see "Thread
+                              ownership" below), or another callback of this event made such a change already; try
+                              again on a later hit */
+    DRAKVUF_MUTATE_FAILED,
+} drakvuf_mutate_status_t;
+
 bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* regs) NOEXCEPT;
 void drakvuf_copy_gpr_registers(x86_registers_t* dst, x86_registers_t* src);
 /* This function is used to delay registers modification on injections.
@@ -827,6 +840,25 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+/*
+ * Thread ownership. A thread with an injection in progress (inject_function_call) belongs to it until the injection
+ * is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it only when
+ * no other injection is in progress there. A callback of another trap in an owned thread ("foreign") still runs and
+ * observes the thread, but libdrakvuf refuses every change it makes to it, the same way as a change that collides
+ * with another callback of the same event: drakvuf_vmi_response_set_gpr_registers fails, inject_function_call,
+ * inject_setup_stack and drakvuf_request_page_fault return DRAKVUF_MUTATE_BUSY. Plugins need no checks of their own:
+ * they handle a refused change like any other one.
+ */
+bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+
+/*
+ * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault).
+ * BUSY: the thread belongs to another injection, or this event's vCPU already has a page fault pending (a second
+ * one would fail with EBUSY in Xen).
+ */
+drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t va,
+    uint32_t error_code);
 
 #define DRAKVUF_IPT_BRANCH_EN (1 << 0)
 #define DRAKVUF_IPT_TRACE_OS  (1 << 1)

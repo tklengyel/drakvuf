@@ -166,6 +166,14 @@ struct bitfield
 };
 typedef struct bitfield* bitfield_t;
 
+/*
+ * A callback of another trap in a thread owned by an exclusive injection ("foreign", see libdrakvuf.h): libdrakvuf
+ * refuses its changes to the thread, and drakvuf_foreign_change_refused reports one (debug output only: it is an
+ * expected outcome, not a plugin bug).
+ */
+bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void drakvuf_foreign_change_refused(drakvuf_trap_info_t* info, const char* what);
+
 struct drakvuf
 {
     char* dom_name;
@@ -277,6 +285,9 @@ struct drakvuf
     bool vmi_response_set_registers[MAX_DRAKVUF_VCPU];
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
+    GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
+    /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
+    bool page_fault_pending[MAX_DRAKVUF_VCPU];
     bool enable_active_callback_check;
 
     /* range of the syscall dispatcher's return path (drakvuf_get_syscall_return_point), resolved at first use */

@@ -311,6 +311,8 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     struct memcb_pass* pass = (struct memcb_pass*)event->data;
 
     flush_vmi(drakvuf);
+    if (event->vcpu_id < MAX_DRAKVUF_VCPU)
+        drakvuf->page_fault_pending[event->vcpu_id] = false;
 
     /*
      * The trap may have been removed since in another callback,
@@ -443,6 +445,9 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
     trap_info->regs = event->x86_regs;
     trap_info->vcpu = event->vcpu_id;
+    // A new event: the vCPU has no page fault requested yet (drakvuf_request_page_fault)
+    if (event->vcpu_id < MAX_DRAKVUF_VCPU)
+        drakvuf->page_fault_pending[event->vcpu_id] = false;
 
     addr_t process_base = drakvuf_get_current_process(drakvuf, trap_info);
     addr_t attached_proc = drakvuf_get_current_attached_process(drakvuf, trap_info);
@@ -2136,6 +2141,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remapped_gfns = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_remapped_gfn);
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     unsigned int i;
     /*
@@ -2397,7 +2403,10 @@ void close_vmi(drakvuf_t drakvuf)
     if (drakvuf->remove_traps)
         g_hash_table_destroy(drakvuf->remove_traps);
     if (drakvuf->injections_in_progress)
+    {
         g_hash_table_destroy(drakvuf->injections_in_progress);
+        g_hash_table_destroy(drakvuf->exclusive_injections); // created together
+    }
 
     drakvuf->debug = NULL;
     drakvuf->cpuid = NULL;
