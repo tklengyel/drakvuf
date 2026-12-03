@@ -108,7 +108,7 @@
 #define FILE_DISPOSITION_INFORMATION 13
 #define FILE_DELETE_ON_CLOSE 0x1000
 
-namespace filedelete
+namespace filedelete_ns
 {
 
 enum offset
