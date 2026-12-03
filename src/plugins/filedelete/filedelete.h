@@ -156,6 +156,7 @@ public:
     uint32_t domid = 0;
     output_format_t format;
     bool use_injector = false;
+    bool dump_modified = false;          // -M: dump written files too, at the close of a handle that wrote them
 
     std::map<std::pair<vmi_pid_t, handle_t>, std::pair<file_name_t, file_extraction_reason_t>> files;
     int sequence_number = 0;

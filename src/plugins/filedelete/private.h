@@ -106,6 +106,8 @@
 #define FILEDELETE_PRIVATE_H
 
 #define FILE_DISPOSITION_INFORMATION 13
+#define FILE_DISPOSITION_INFORMATION_EX 64
+#define FILE_DISPOSITION_DELETE 0x1
 #define FILE_DELETE_ON_CLOSE 0x1000
 // Bound on the subsection chain of one control area (a cycle in a damaged chain must end)
 #define MAX_SUBSECTIONS 0x10000
