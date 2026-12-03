@@ -109,8 +109,14 @@
 #include "plugins/plugins_ex.h"
 
 #include <map>
+#include <set>
 #include <utility>
 #include <cstdint>
+
+namespace filedelete_ns
+{
+struct wrapper_t;
+}
 
 // For `filedelete2`
 using handle_t = uint64_t;
@@ -186,6 +192,8 @@ public:
     // * `false` otherwise.
     std::map<addr_t, bool> pools;
     std::map<std::pair<addr_t, uint32_t>, handled_t> closing_handles;
+    // The injections in progress, freed at exit if one has not ended
+    std::set<filedelete_ns::wrapper_t*> injections;
 };
 
 #endif
