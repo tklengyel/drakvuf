@@ -195,8 +195,12 @@ struct wrapper_t
 {
     filedelete* f;
     bool is32bit;
+    // The thread's registers as this plugin changes them in the current callback (set with drakvuf_set_registers)
+    x86_registers_t regs;
 
     handle_t handle;
+    char* filename;                     // of the handle when the injection started (g_strdup)
+    file_extraction_reason_t reason;
     uint64_t fo_flags;
     uint64_t file_size;
     uint64_t file_offset;
