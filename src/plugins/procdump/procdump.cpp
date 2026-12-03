@@ -184,7 +184,7 @@ static bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], 0);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, info->regs, args, 3))
         return false;
 
     info->regs->rip = ctx->plugin->malloc_va;
@@ -203,7 +203,7 @@ static bool inject_copy_memory(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], size);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, info->regs, args, 3))
         return false;
 
     info->regs->rip = ctx->plugin->memcpy_va;
