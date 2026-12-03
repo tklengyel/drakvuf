@@ -748,6 +748,12 @@ bool drakvuf_get_user_rsp(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* 
 
 addr_t drakvuf_get_syscall_retaddr(drakvuf_t drakvuf, drakvuf_trap_info_t* info, privilege_mode_t mode) NOEXCEPT;
 
+/*
+ * For a function entered straight from a user-mode syscall: the user-mode return address and RSP.
+ * False otherwise (use the kernel return address).
+ */
+bool drakvuf_get_syscall_return_point(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* ret_addr, addr_t* ret_rsp) NOEXCEPT;
+
 bool drakvuf_get_module_base_addr( drakvuf_t drakvuf,
     addr_t module_list_head,
     const char* module_name,

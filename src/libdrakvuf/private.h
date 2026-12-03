@@ -279,6 +279,10 @@ struct drakvuf
     GHashTable* injections_in_progress; // key: <pid:tid>
     bool enable_active_callback_check;
 
+    /* range of the syscall dispatcher's return path (drakvuf_get_syscall_return_point), resolved at first use */
+    bool syscall_return_range_resolved;
+    addr_t syscall_return_lo, syscall_return_hi;
+
     /*
      * Lazy disarm of breakpoints (0: off). A breakpoint whose last trap is removed stays armed until
      * it gets this many hits without traps, or until its page is accessed as data; a new trap at the
