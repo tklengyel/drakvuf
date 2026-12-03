@@ -257,6 +257,7 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
 
         // Unsubscribe from the trap
         drakvuf_remove_trap(drakvuf, info->trap, NULL);
+        injector->wait_trap_active = false;
     }
     else
     {
@@ -302,6 +303,15 @@ static bool is_interrupted(drakvuf_t drakvuf, void* data __attribute__((unused))
     return drakvuf_is_interrupted(drakvuf);
 }
 
+/* the syscall entry trap of inject() is on its stack: remove it before inject() returns */
+static void remove_wait_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_t* trap)
+{
+    if (!injector->wait_trap_active)
+        return;
+    drakvuf_remove_trap(drakvuf, trap, NULL);
+    injector->wait_trap_active = false;
+}
+
 static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
 {
     reg_t lstar;
@@ -330,6 +340,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
         fprintf(stderr, "Failed to set trap wait_for_target_process_cb callback\n");
         return false;
     }
+    injector->wait_trap_active = true;
 
     addr_t kernel_base = drakvuf_get_kernel_base(drakvuf);
 
@@ -337,6 +348,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "_text", &_text) )
     {
         PRINT_DEBUG("Failed to get RVA of _text\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -346,6 +358,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "panic", &panic) )
     {
         PRINT_DEBUG("Failed to get RVA of panic\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -364,6 +377,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if (!drakvuf_add_trap(drakvuf, &trap_panic))
     {
         fprintf(stderr, "Failed to set trap kernel_panic_cb callback\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -371,6 +385,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "do_exit", &exit) )
     {
         PRINT_DEBUG("Failed to get RVA of do_exit\n");
+        remove_wait_trap(drakvuf, injector, &trap);
+        drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
         return false;
     }
 
@@ -389,6 +405,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if (!drakvuf_add_trap(drakvuf, &trap_exit))
     {
         fprintf(stderr, "Failed to set trap kernel_exit_cb callback\n");
+        remove_wait_trap(drakvuf, injector, &trap);
+        drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
         return false;
     }
 
@@ -401,6 +419,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
 
     drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
     drakvuf_remove_trap(drakvuf, &trap_exit, NULL);
+    // the target thread may never have made a system call
+    remove_wait_trap(drakvuf, injector, &trap);
 
     if (SIGDRAKVUFTIMEOUT == drakvuf_is_interrupted(drakvuf))
         injector->rc = INJECTOR_TIMEOUTED;

@@ -183,7 +183,7 @@ struct plugins_options
     const char* procdump_dir;           // PLUGIN_PROCDUMP
     dump_compression_t procdump_compression_method = DUMP_COMPRESSION_NONE; // PLUGIN_PROCDUMP*
     bool procdump_use_maple_tree = false; // PLUGIN_PROCDUMP2
-    vmi_pid_t procdump_on_finish;       // PLUGIN_PROCDUMP2
+    std::shared_ptr<vmi_pid_t> procdump_on_finish; // PLUGIN_PROCDUMP2: set after the injection
     bool procdump_new_processes_on_finish; // PLUGIN_PROCDUMP2
     std::shared_ptr<std::unordered_map<vmi_pid_t, bool>> terminated_processes; // PLUGIN_PROCDUMP
     const char* hal_profile;            // PLUGIN_PROCDUMP2
