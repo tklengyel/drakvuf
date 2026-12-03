@@ -1239,11 +1239,59 @@ static event_response_t createfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
  *  FILE_INFORMATION_CLASS FileInformationClass
  * );
  *
- * When FileInformationClass is FileDispositionInformation then FileInformation points to
+ * When FileInformationClass is FILE_DISPOSITION_INFORMATION then FileInformation points to
  * struct _FILE_DISPOSITION_INFORMATION {
  *  BOOLEAN DeleteFile;
+ * } *
+ * and when it is FILE_DISPOSITION_INFORMATION_EX to
+ * struct _FILE_DISPOSITION_INFORMATION_EX {
+ *  ULONG Flags;   // FILE_DISPOSITION_DELETE, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_DISPOSITION_ON_CLOSE, ...
  * }
  */
+/* Whether a disposition (FILE_DISPOSITION_INFORMATION or _EX) at fileinfo deletes the file. False if unreadable. */
+static bool read_disposition(vmi_instance_t vmi, drakvuf_trap_info_t* info, addr_t fileinfo, uint32_t fileinfoclass,
+    bool* del)
+{
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = info->regs->cr3,
+        .addr = fileinfo
+    );
+
+    if (fileinfoclass == FILE_DISPOSITION_INFORMATION)
+    {
+        // BOOLEAN DeleteFile
+        uint8_t delete_file = 0;
+        if ( VMI_FAILURE == vmi_read_8(vmi, &ctx, &delete_file) )
+            return false;
+        *del = delete_file;
+        return true;
+    }
+
+    // ULONG Flags (DeleteFileW of Windows 10 1709 and later: FILE_DISPOSITION_DELETE | POSIX_SEMANTICS...)
+    uint32_t flags = 0;
+    if ( VMI_FAILURE == vmi_read_32(vmi, &ctx, &flags) )
+        return false;
+    *del = flags & FILE_DISPOSITION_DELETE;
+    return true;
+}
+
+/* The deletion through the handle is cancelled: the file stays tracked only as a modified one (-M) */
+static void cancel_deletion(filedelete* f, drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi,
+    addr_t handle)
+{
+    auto it = f->files.find({info->attached_proc_data.pid, handle});
+    if (it == f->files.end() || it->second.second != FILEEXTR_DELETE)
+        return;
+
+    uint64_t fo_flags = 0;
+    if (f->dump_modified && get_file_object_flags(drakvuf, info, vmi, f, handle, &fo_flags) &&
+        (fo_flags & FO_FILE_MODIFIED))
+        it->second.second = FILEEXTR_WRITE;
+    else
+        f->files.erase(it);
+}
+
 static event_response_t setinformation_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
@@ -1259,36 +1307,30 @@ static event_response_t setinformation_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (f->is_stopping())
         return VMI_EVENT_RESPONSE_NONE;
 
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    uint32_t fileinfoclass = drakvuf_get_function_argument(drakvuf, info, 5);
+    if (fileinfoclass != FILE_DISPOSITION_INFORMATION && fileinfoclass != FILE_DISPOSITION_INFORMATION_EX)
+        return VMI_EVENT_RESPONSE_NONE;
+
+    auto vmi = vmi_lock_guard(drakvuf);
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t fileinfo = drakvuf_get_function_argument(drakvuf, info, 3);
-    uint32_t fileinfoclass = drakvuf_get_function_argument(drakvuf, info, 5);
 
-    event_response_t response = 0;
-    if (fileinfoclass == FILE_DISPOSITION_INFORMATION)
+    bool del = false;
+    if (!read_disposition(vmi, info, fileinfo, fileinfoclass, &del))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    if (!del)
     {
-        uint8_t del = 0;
-        ACCESS_CONTEXT(ctx);
-        ctx.translate_mechanism = VMI_TM_PROCESS_DTB;
-        ctx.dtb = info->regs->cr3;
-        ctx.addr = fileinfo;
-
-        if ( VMI_FAILURE == vmi_read_8(vmi, &ctx, &del) )
-            goto done;
-
-        if (del)
-        {
-            auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
-            if (filename.empty()) filename = "<UNKNOWN>";
-
-            f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_DELETE};
-        }
+        cancel_deletion(f, drakvuf, info, vmi, handle);
+        return VMI_EVENT_RESPONSE_NONE;
     }
 
-done:
-    drakvuf_release_vmi(drakvuf);
-    return response;
+    auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
+    if (filename.empty()) filename = "<UNKNOWN>";
+
+    f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_DELETE};
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static event_response_t writefile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -1303,17 +1345,23 @@ static event_response_t writefile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 
     filedelete* f = (filedelete*)info->trap->data;
 
-    if (f->is_stopping())
+    // Written files are dumped only with -M (deleted ones are tracked by their deletion)
+    if (f->is_stopping() || !f->dump_modified)
         return VMI_EVENT_RESPONSE_NONE;
 
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
+    auto key = std::make_pair(info->attached_proc_data.pid, handle);
 
-    auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
-    if (filename.empty()) filename = "<UNKNOWN>";
+    // A handle that deletes the file stays a deletion
+    if (!f->files.count(key))
+    {
+        auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
+        if (filename.empty()) filename = "<UNKNOWN>";
 
-    f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_WRITE};
+        f->files[key] = {filename, FILEEXTR_WRITE};
+    }
 
     drakvuf_release_vmi(drakvuf);
     return 0;
@@ -1350,7 +1398,15 @@ static event_response_t close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     uint64_t handle_count = 1;
     if (get_file_object_handle_count(drakvuf, info, f, handle, &handle_count))
     {
-        if (handle_count > 1) return VMI_EVENT_RESPONSE_NONE;
+        /*
+         * Another handle keeps the file object open (it is not tracked): forget this one, so that its value, used
+         * again for another file, does not carry this file's name and reason.
+         */
+        if (handle_count > 1)
+        {
+            f->files.erase(file_info);
+            return VMI_EVENT_RESPONSE_NONE;
+        }
     }
 
     event_response_t response = 0;
@@ -1392,7 +1448,7 @@ static event_response_t createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
 
     filedelete* f = (filedelete*)info->trap->data;
 
-    if (f->is_stopping())
+    if (f->is_stopping() || !f->dump_modified)
         return VMI_EVENT_RESPONSE_NONE;
 
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -1407,6 +1463,9 @@ static event_response_t createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
         goto done;
 
     if ( !(0x2 & access_mask) ) // SECTION_MAP_WRITE
+        goto done;
+
+    if (f->files.count({info->attached_proc_data.pid, handle}))
         goto done;
 
     filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
@@ -1443,6 +1502,7 @@ filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_for
     , dump_folder(c->dump_folder)
     , format(output)
     , use_injector(c->filedelete_use_injector)
+    , dump_modified(c->dump_modified_files)
     , sequence_number()
 {
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -1451,10 +1511,12 @@ filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_for
 
     if (!this->use_injector)
     {
-        assert(sizeof(traps)/sizeof(traps[0]) > 2);
+        assert(sizeof(traps)/sizeof(traps[0]) > 5);
         register_trap(drakvuf, "NtSetInformationFile", &traps[0], setinformation_cb);
         register_trap(drakvuf, "NtWriteFile",          &traps[1], writefile_cb);
         register_trap(drakvuf, "NtClose",              &traps[2], close_cb);
+        register_trap(drakvuf, "NtCreateFile",         &traps[4], createfile_cb);
+        register_trap(drakvuf, "NtOpenFile",           &traps[5], openfile_cb);
         /* TODO
         register_trap(drakvuf, "NtDeleteFile",            &traps[3], deletefile_cb);
         register_trap(drakvuf, "ZwDeleteFile",            &traps[4], deletefile_cb); */
