@@ -2207,6 +2207,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->thread_holds = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     unsigned int i;
     /*
@@ -2471,6 +2472,7 @@ void close_vmi(drakvuf_t drakvuf)
     {
         g_hash_table_destroy(drakvuf->injections_in_progress);
         g_hash_table_destroy(drakvuf->exclusive_injections); // created together
+        g_hash_table_destroy(drakvuf->thread_holds);
     }
 
     drakvuf->debug = NULL;

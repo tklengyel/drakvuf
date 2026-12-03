@@ -154,10 +154,10 @@ static bool injector_register_thread(drakvuf_t drakvuf, injector_t injector, dra
 {
     if (injector->injection_registered || !info->proc_data.tid)
         return true;
-    // Another injection is in progress in the thread: the caller waits for a later hit
+    // Another injection is in progress in the thread, or a plugin's chain holds it: the caller waits for a later hit
     if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
     {
-        PRINT_DEBUG("Thread %u is busy (another injection), waiting for a later hit\n",
+        PRINT_DEBUG("Thread %u is busy (another injection or a plugin's chain), waiting for a later hit\n",
             info->proc_data.tid);
         return false;
     }
@@ -188,7 +188,7 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 
     /*
      * The first injected call starts here on 32-bit guests: own the thread from now on (see injector_int3_cb), or
-     * wait for a later access while another injection holds it
+     * wait for a later access while another injection or a plugin's chain holds it
      */
     if (!injector_register_thread(drakvuf, injector, info))
         return 0;
@@ -471,7 +471,7 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         return VMI_EVENT_RESPONSE_NONE;
 
     /*
-     * Own the thread before hijacking it. Another injection (a plugin's injected call) holds it
+     * Own the thread before hijacking it. Another injection (a plugin's injected call) or a plugin's chain holds it
      * right now: do not hijack it in the middle of that, wait for a later hit.
      */
     if (!injector_register_thread(drakvuf, injector, info))

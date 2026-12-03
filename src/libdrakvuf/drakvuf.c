@@ -128,6 +128,9 @@ void drakvuf_set_lazy_disarm(drakvuf_t drakvuf, uint32_t hits)
 
 /* Changes refused in threads owned by an injection (drakvuf_foreign_change_refused), summed up at drakvuf_close */
 static uint64_t refused_changes;
+/* Attempts of an exclusive injection that waited for a held thread, and the ones that took it when the wait ran out */
+static uint64_t hold_waits;
+static uint64_t hold_takeovers;
 /* Register changes refused because another callback of the same event changed the registers first */
 static uint64_t register_collisions;
 
@@ -142,6 +145,9 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
     if (register_collisions)
         fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " register change(s) refused: another callback of the event changed"
             " them first\n", register_collisions);
+    if (hold_waits || hold_takeovers)
+        fprintf(stderr, "[LIBDRAKVUF] the injection waited %" PRIu64 " time(s) for a thread a plugin's chain held, took"
+            " %" PRIu64 " held thread(s) when the wait ran out\n", hold_waits, hold_takeovers);
 
     drakvuf_lock_and_get_vmi(drakvuf);
 
@@ -1297,6 +1303,9 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return res;
 }
 
+/* Expired thread holds are swept out once this many are kept */
+#define THREAD_HOLDS_SWEEP 32
+
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
@@ -1305,9 +1314,50 @@ void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return value;
 }
 
+static gboolean hold_expired(gpointer key, gpointer until, gpointer now)
+{
+    (void)key;
+    return (gint64)GPOINTER_TO_SIZE(until) <= *(gint64*)now;
+}
+
+void drakvuf_hold_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    drakvuf_lock_and_get_vmi(drakvuf);
+    // The holds of threads nobody asked about again (drakvuf_thread_held drops an expired one) do not pile up
+    if (g_hash_table_size(drakvuf->thread_holds) >= THREAD_HOLDS_SWEEP)
+    {
+        gint64 now = g_get_monotonic_time();
+        g_hash_table_foreach_remove(drakvuf->thread_holds, hold_expired, &now);
+    }
+    // Not for the exclusive injection itself
+    if (!g_hash_table_lookup(drakvuf->exclusive_injections, injection_key(info)))
+        g_hash_table_insert(drakvuf->thread_holds, injection_key(info),
+            GSIZE_TO_POINTER((gsize)(g_get_monotonic_time() + DRAKVUF_THREAD_HOLD_USEC)));
+    drakvuf_release_vmi(drakvuf);
+}
+
+bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    if (!g_hash_table_size(drakvuf->thread_holds))
+        return false;
+    bool held = false;
+    drakvuf_lock_and_get_vmi(drakvuf);
+    gpointer until;
+    if (g_hash_table_lookup_extended(drakvuf->thread_holds, injection_key(info), NULL, &until))
+    {
+        held = g_get_monotonic_time() < (gint64)GPOINTER_TO_SIZE(until);
+        if (!held)
+            g_hash_table_remove(drakvuf->thread_holds, injection_key(info));
+    }
+    drakvuf_release_vmi(drakvuf);
+    return held;
+}
+
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
+    // The chain goes on with an injection in progress, which holds the thread itself
+    g_hash_table_remove(drakvuf->thread_holds, injection_key(info));
     g_assert(g_hash_table_insert(drakvuf->injections_in_progress, injection_key(info), info->trap));
     drakvuf_release_vmi(drakvuf);
 }
@@ -1318,6 +1368,34 @@ static bool event_change_pending(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return info->vcpu < MAX_DRAKVUF_VCPU &&
         (drakvuf->vmi_response_set_registers[info->vcpu] || drakvuf->page_fault_pending[info->vcpu]);
+}
+
+/*
+ * A plugin's chain holds the thread: the exclusive injection waits, but not longer than DRAKVUF_THREAD_HOLD_USEC
+ * since its first attempt (a chain renews its hold at every step, so the injection has priority this way). The wait
+ * counts for one thread and for attempts that follow each other: an attempt on another thread, or one long after the
+ * last wait ran out (e.g. the next injection), starts a new one.
+ */
+static bool exclusive_injection_waits(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    if (!drakvuf_thread_held(drakvuf, info))
+        return false;
+    gint64 now = g_get_monotonic_time();
+    if (!drakvuf->exclusive_wait_since || drakvuf->exclusive_wait_key != injection_key(info) ||
+        now - drakvuf->exclusive_wait_since >= 2 * DRAKVUF_THREAD_HOLD_USEC)
+    {
+        drakvuf->exclusive_wait_since = now;
+        drakvuf->exclusive_wait_key = injection_key(info);
+    }
+    if (now - drakvuf->exclusive_wait_since < DRAKVUF_THREAD_HOLD_USEC)
+    {
+        hold_waits++;
+        return true;
+    }
+    hold_takeovers++;
+    PRINT_DEBUG("[LIBDRAKVUF] The exclusive injection takes thread %u held by a plugin's chain\n",
+        info->proc_data.tid);
+    return false;
 }
 
 /*
@@ -1334,10 +1412,12 @@ bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     if (current == owner)
         res = true;
     else if (!current && !g_hash_table_lookup(drakvuf->injections_in_progress, injection_key(info)) &&
-        !event_change_pending(drakvuf, info))
+        !event_change_pending(drakvuf, info) && !exclusive_injection_waits(drakvuf, info))
     {
         g_hash_table_insert(drakvuf->injections_in_progress, injection_key(info), info->trap);
         g_hash_table_insert(drakvuf->exclusive_injections, injection_key(info), owner);
+        g_hash_table_remove(drakvuf->thread_holds, injection_key(info));
+        drakvuf->exclusive_wait_since = 0;
         res = true;
     }
     drakvuf_release_vmi(drakvuf);
@@ -1364,6 +1444,8 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     {
         if (!g_hash_table_remove(drakvuf->injections_in_progress, injection_key(info)))
             PRINT_DEBUG("drakvuf_remove_injection: failed to remove from hash table\n");
+        // The plugin may continue its chain with another call: hold the thread for it
+        drakvuf_hold_thread(drakvuf, info);
     }
 
     drakvuf_release_vmi(drakvuf);
@@ -1404,6 +1486,8 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
     else if (VMI_SUCCESS == vmi_request_page_fault(vmi, info->vcpu, va, error_code))
     {
         drakvuf->page_fault_pending[info->vcpu] = true;
+        // Until the faulting access is retried
+        drakvuf_hold_thread(drakvuf, info);
         res = DRAKVUF_MUTATE_OK;
     }
     else
