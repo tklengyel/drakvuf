@@ -796,7 +796,8 @@ drakvuf_mutate_status_t inject_setup_stack(
 {
     drakvuf_mutate_status_t res = DRAKVUF_MUTATE_FAILED;
     drakvuf_lock_and_get_vmi(drakvuf);
-    if (thread_busy(drakvuf, info))
+    // Also when the registers cannot change in this event: the call could not start, leave the stack alone
+    if (thread_busy(drakvuf, info) || drakvuf_registers_busy(drakvuf, info))
         res = DRAKVUF_MUTATE_BUSY;
     else if (setup_stack_marked(drakvuf, regs, args, nb_args, NULL))
         res = DRAKVUF_MUTATE_OK;
@@ -827,8 +828,12 @@ drakvuf_mutate_status_t inject_function_call(
     }
 
     regs->rip = function_addr;
-    // Refused only when the registers cannot change now: a foreign callback, or another callback of this event
-    if (!drakvuf_vmi_response_set_gpr_registers(drakvuf, info, regs, false))
+    // Refused only when the registers cannot change now: a foreign callback, or another callback of this event.
+    // The caller keeps seeing the registers of the event in info->regs (the injected call starts when it returns).
+    x86_registers_t current = *info->regs;
+    drakvuf_mutate_status_t set = drakvuf_set_registers(drakvuf, info, regs);
+    *info->regs = current;
+    if (set != DRAKVUF_MUTATE_OK)
         goto done;
 
     drakvuf_insert_injection(drakvuf, info);

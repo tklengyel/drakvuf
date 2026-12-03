@@ -118,28 +118,24 @@ void fall_through_step(base_injector_t injector, const injector_step_t step)
     injector->step = step;
 }
 
-// One could not set all registers at once because the kernel structures could be affected.
-// For example on Windows 7 x64 GS BASE stores pointer to KPCR. If save
-// GS BASE on vCPU0 and start injections Windows scheduler could switch
-// thread to other vCPU1. After restoring all registers vCPU1's GS BASE
-// would point to KPCR of vCPU0.
-// Hence, the safe way is to only modify the general purpose registers
-// which won't affect the kernel structures
-event_response_t handle_gprs_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info, base_injector_t injector, event_response_t event)
+/*
+ * The injection steps answer VMI_EVENT_RESPONSE_SET_REGISTERS after changing info->regs; trap callbacks change
+ * registers only through libdrakvuf. Only the general purpose registers and rip are set: one could not set all
+ * registers at once because the kernel structures could be affected (on Windows 7 x64 GS BASE stores a pointer to
+ * the KPCR of the vCPU the registers were saved on). With now (Windows) they are set right away, not with the
+ * event's answer (see drakvuf_set_registers_now).
+ */
+event_response_t handle_gprs_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info, event_response_t event, bool now)
 {
-    if (injector->set_gprs_only && event == VMI_EVENT_RESPONSE_SET_REGISTERS)
+    if (event & VMI_EVENT_RESPONSE_SET_REGISTERS)
     {
-        vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
-        registers_t regs;
-        vmi_get_vcpuregs(vmi, &regs, info->vcpu);
-        drakvuf_release_vmi(drakvuf);
-
-        copy_gprs(&regs.x86, info->regs);
-        drakvuf_set_vcpu_gprs(drakvuf, info->vcpu, &regs);
-
-        return VMI_EVENT_RESPONSE_NONE;
+        drakvuf_mutate_status_t set = now
+            ? drakvuf_set_registers_now(drakvuf, info, info->regs)
+            : drakvuf_set_registers(drakvuf, info, info->regs);
+        if (set != DRAKVUF_MUTATE_OK)
+            fprintf(stderr, "Injection step: the registers could not be changed in this event\n");
+        event &= ~VMI_EVENT_RESPONSE_SET_REGISTERS;
     }
-
     return event;
 }
 

@@ -1051,10 +1051,12 @@ event_response_t codemon::ki_system_service_handler_cb(drakvuf_t drakvuf, drakvu
     bool is32 = (pm != VMI_PM_IA32E);
 
     constexpr int EXCEPTION_CONTINUE_EXECUTION = 0;
-    info->regs->rip = saved_rip;
-    info->regs->rsp += (is32 ? 4 : 8);
-    info->regs->rax = EXCEPTION_CONTINUE_EXECUTION;
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    x86_registers_t regs = *info->regs;
+    regs.rip = saved_rip;
+    regs.rsp += (is32 ? 4 : 8);
+    regs.rax = EXCEPTION_CONTINUE_EXECUTION;
+    drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 codemon::codemon(drakvuf_t drakvuf, const codemon_config_struct* config, output_format_t output)

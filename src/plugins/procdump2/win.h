@@ -285,6 +285,12 @@ private:
     /* Routines */
     void check_stack_marker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>, procdump2_ns::return_ctx&);
     std::shared_ptr<procdump2_ns::win_procdump2_ctx> continues_task(drakvuf_trap_info_t*);
+    /*
+     * The stack pointer the injected calls of the current callback start from when it continues a task (its stack
+     * before the previous injected call, so that the injections do not exhaust the kernel stack); 0: the callback's
+     */
+    addr_t restored_rsp = 0;
+    void injection_regs(drakvuf_trap_info_t*, x86_registers_t*);
     /* The function erases task context from "this->active".
      * So be carefull while iterating over it.
      */
