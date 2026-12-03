@@ -29,5 +29,7 @@ libinjector = static_library('injector',
 
     dependencies : deps,
     include_directories : libinjector_h,
+    # may use the LibVMI calls that libdrakvuf.h poisons for plugins
+    c_args : '-DLIBDRAKVUF_INTERNAL',
     link_with : libdrakvuf
 )

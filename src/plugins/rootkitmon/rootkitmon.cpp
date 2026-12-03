@@ -220,7 +220,7 @@ static std::vector<std::pair<addr_t, size_t>> get_pe_sections(void* module, addr
  * Given address and size, calculate SHA256 of a given memory region.
  * Partially taken from memdump plugin.
  */
-static sha256_checksum_t calc_checksum(vmi_instance_t vmi, addr_t address, size_t size)
+static sha256_checksum_t calc_checksum(drakvuf_t drakvuf, addr_t address, size_t size)
 {
     sha256_checksum_t out{ 0 };
 
@@ -237,7 +237,7 @@ static sha256_checksum_t calc_checksum(vmi_instance_t vmi, addr_t address, size_
         .addr = address
     );
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &ctx, num_pages, PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &ctx, num_pages, access_ptrs.data()))
     {
         PRINT_DEBUG("[ROOTKITMON] Failed to map guest VA 0x%lx\n", ctx.addr);
         return out;
@@ -395,7 +395,7 @@ static void initialize_ci_checks(drakvuf_t drakvuf, rootkitmon* plugin, const ro
     // Fill initial values
     if (VMI_SUCCESS != vmi_read_8_va(vmi, plugin->ci_enabled_va, 4, &plugin->ci_enabled) )
         throw -1;
-    plugin->ci_callbacks = calc_checksum(vmi, plugin->ci_callbacks_va, get_ci_table_size(vmi));
+    plugin->ci_callbacks = calc_checksum(drakvuf, plugin->ci_callbacks_va, get_ci_table_size(vmi));
 
     plugin->syscall_hooks.push_back(plugin->createSyscallHook("SeValidateImageHeader", check_cb));
     plugin->syscall_hooks.push_back(plugin->createSyscallHook("SeValidateImageData", check_cb));
@@ -412,7 +412,7 @@ static void initialize_drv_checks(drakvuf_t drakvuf, rootkitmon* plugin)
             {
                 vmi_lock_guard vmi(drakvuf);
                 // 28 Major functions + DriverUnload + DriverStartIo = 30 pointers
-                auto drv_obj_crc = calc_checksum(vmi, info->base_addr + plugin->offsets[DRIVER_OBJECT_STARTIO], plugin->guest_ptr_size * 30);
+                auto drv_obj_crc = calc_checksum(drakvuf, info->base_addr + plugin->offsets[DRIVER_OBJECT_STARTIO], plugin->guest_ptr_size * 30);
                 // Calculate FASTIO_DISPATCH array as well if present
                 addr_t fastio_addr = 0;
                 if (VMI_SUCCESS != vmi_read_addr_va(vmi, info->base_addr + plugin->offsets[DRIVER_OBJECT_FASTIODISPATCH], 0, &fastio_addr))
@@ -421,7 +421,7 @@ static void initialize_drv_checks(drakvuf_t drakvuf, rootkitmon* plugin)
                     throw -1;
                 }
                 if (fastio_addr)
-                    drv_obj_crc = merge(drv_obj_crc, calc_checksum(vmi, fastio_addr, plugin->fastio_size));
+                    drv_obj_crc = merge(drv_obj_crc, calc_checksum(drakvuf, fastio_addr, plugin->fastio_size));
                 plugin->driver_object_checksums[info->base_addr] = drv_obj_crc;
                 // Enumerate all device_stacks of a particular driver
                 plugin->driver_stacks[info->base_addr] = plugin->enumerate_driver_stacks(vmi, info->base_addr);
@@ -449,7 +449,7 @@ bool rootkitmon::enumerate_cores(vmi_instance_t vmi)
             PRINT_DEBUG("[ROOTKITMON] [VCPU] %zu LSTAR 0x%lx\n", vcpu, lstar);
 
             // Calculate IDT checksum
-            auto idt_checksum = calc_checksum(vmi, idtr_base, idtr_limit + 1);
+            auto idt_checksum = calc_checksum(drakvuf, idtr_base, idtr_limit + 1);
 
             // Enumerate GDT entries
             auto gdt = enumerate_gdt(vmi, gdtr_base, gdtr_limit);
@@ -494,7 +494,7 @@ static bool driver_visitor(drakvuf_t drakvuf, const module_info_t* module_info, 
 
     // Map 1 4KB page with PE header
     void* module = nullptr;
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &a_ctx, 1, PROT_READ, &module) || !module )
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &a_ctx, 1, &module) || !module )
     {
         PRINT_DEBUG("[ROOTKITMON] Failed to map guest VA 0x%lx\n", a_ctx.addr);
         return true;
@@ -506,7 +506,7 @@ static bool driver_visitor(drakvuf_t drakvuf, const module_info_t* module_info, 
     for (const auto& [virt_addr, virt_size] : get_pe_sections(module, module_info->base_addr))
     {
         auto aligned_size = align_by_page(virt_size);
-        auto section_hash = calc_checksum(vmi, virt_addr, aligned_size);
+        auto section_hash = calc_checksum(drakvuf, virt_addr, aligned_size);
         driver_hash       = merge(driver_hash, section_hash);
     }
     plugin->driver_sections_checksums[module_info->base_addr] = { std::move(driver_hash), (const char*)module_info->full_name->contents };
@@ -701,7 +701,7 @@ void rootkitmon::check_ci(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         report(drakvuf, format, "SystemStruct", "Modified", "g_CiEnabled");
     }
 
-    if (this->ci_callbacks != calc_checksum(vmi, this->ci_callbacks_va, get_ci_table_size(vmi)))
+    if (this->ci_callbacks != calc_checksum(drakvuf, this->ci_callbacks_va, get_ci_table_size(vmi)))
     {
         report(drakvuf, format, "SystemStruct", "Modified", "g_CiCallbacks");
     }
