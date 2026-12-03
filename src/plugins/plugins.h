@@ -139,10 +139,8 @@ enum dump_compression_t
 struct plugins_options
 {
     const char* dump_folder;            // PLUGIN_FILEDELETE, PLUGIN_FILEEXTRACTOR
-#ifdef PLUGIN_ENABLE_FILEDELETE
     bool dump_modified_files;           // PLUGIN_FILEDELETE
     bool filedelete_use_injector;       // PLUGIN_FILEDELETE
-#endif
     uint32_t fileextractor_timeout;     // PLUGIN_FILEEXTRACTOR
     uint64_t fileextractor_hash;        // PLUGIN_FILEEXTRACTOR
     uint64_t fileextractor_extract;     // PLUGIN_FILEEXTRACTOR
