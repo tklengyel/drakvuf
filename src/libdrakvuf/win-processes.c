@@ -737,6 +737,32 @@ bool win_get_current_thread_id(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uin
     return false ;
 }
 
+/*
+ * The results of win_get_current_process, win_get_current_attached_process and win_get_current_thread_id
+ * (the return value is the latter's) with one read of the current thread instead of four.
+ */
+bool win_get_current_process_and_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* process, addr_t* attached_process, uint32_t* thread_id)
+{
+    vmi_instance_t vmi = drakvuf->vmi;
+    *process = 0;
+    *attached_process = 0;
+
+    addr_t thread = win_get_current_thread(drakvuf, info);
+    if (!thread)
+        return false;
+
+    if (VMI_SUCCESS != vmi_read_addr_va(vmi, thread + drakvuf->offsets[KTHREAD_PROCESS], 0, process))
+        *process = 0;
+
+    uint8_t apcstateindex = 0;
+    if (VMI_SUCCESS != vmi_read_8_va(vmi, thread + drakvuf->offsets[KTHREAD_APCSTATEINDEX], 0, &apcstateindex) ||
+        !apcstateindex ||
+        VMI_SUCCESS != vmi_read_addr_va(vmi, thread + drakvuf->offsets[KTHREAD_APCSTATE] + drakvuf->offsets[KAPC_STATE_PROCESS], 0, attached_process))
+        *attached_process = *process;
+
+    return win_get_thread_id(drakvuf, thread, thread_id);
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////
 
 // Microsoft PreviousMode KTHREAD explanation:
