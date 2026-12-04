@@ -198,7 +198,7 @@ std::optional< std::vector<tlsmon_priv::ncrypt_buffer_t> > ssl_get_ncrypt_buffer
  * calculated master key.
  */
 static
-event_response_t ssl_generate_session_keys_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void ssl_generate_session_keys_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     auto plugin = static_cast<tlsmon*>(drakvuf_get_extra_from_running_trap(info->trap));
     ACCESS_CONTEXT(ctx,
@@ -211,13 +211,13 @@ event_response_t ssl_generate_session_keys_cb(drakvuf_t drakvuf, drakvuf_trap_in
     auto master_key = ssl_get_master_key(drakvuf, info, vmi, ctx);
     if (!master_key)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto ncrypt_buffers = ssl_get_ncrypt_buffers(drakvuf, info, vmi, ctx);
     if (!ncrypt_buffers)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // buffer for both ClientRandom and ServerRandom
@@ -256,7 +256,6 @@ event_response_t ssl_generate_session_keys_cb(drakvuf_t drakvuf, drakvuf_trap_in
             continue;
         }
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 

@@ -108,4 +108,6 @@
 #include "win_utils.h"
 
 event_response_t handle_win_exitthread(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+/* remove the trap that waits for the thread to exit, if it is still set */
+void remove_exit_wait_trap(injector_t injector);
 #endif

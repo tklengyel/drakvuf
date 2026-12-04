@@ -253,14 +253,12 @@ void win_procdump2::start_dump_process(vmi_pid_t pid)
  *                               Hook handlers                               *
  *****************************************************************************/
 
-event_response_t win_procdump2::delay_execution_cb(drakvuf_t,
+void win_procdump2::delay_execution_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     // TODO It is possible that all threads in System process at PASSIVE_LEVEL
     if (4 == info->attached_proc_data.pid)
         return dispatcher(info);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* NOTE Used to capture context switch
@@ -271,7 +269,7 @@ event_response_t win_procdump2::delay_execution_cb(drakvuf_t,
  *
  * The syscall hook works better. We capture KiDeliverApc.
  */
-event_response_t win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* info)
+void win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     std::string proc_name{info->attached_proc_data.name};
     if (proc_name.find("lsass")    != std::string::npos ||
@@ -286,8 +284,6 @@ event_response_t win_procdump2::deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t* i
     {
         return dispatcher(info);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 bool win_procdump2::dispatch_wakeup(drakvuf_trap_info_t* info,
@@ -322,7 +318,7 @@ bool win_procdump2::dispatch_wakeup(drakvuf_trap_info_t* info,
  *
  * We should add such processes to queue of processes to terminate.
  */
-event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
+void win_procdump2::terminate_process_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     PROCDUMP2_DEBUG(info, "NtTerminateProcess(%#lx)",
@@ -334,20 +330,18 @@ event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
 
     /* Check if current thread is a active one. */
     if (dispatch_wakeup(info, this->active))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     /* Check if current thread is a pending one */
     if (dispatch_wakeup(info, this->pending))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     /* The host process could become a target one. So dispatch wake up first. */
     if (is_handled_process(info->attached_proc_data.pid))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if ( dispatch_new(info) )
-        return VMI_EVENT_RESPONSE_NONE;
-
-    return VMI_EVENT_RESPONSE_NONE;
+        return;
 }
 
 /* Hook target process address space removal to prevent kernel panic while
@@ -360,7 +354,7 @@ event_response_t win_procdump2::terminate_process_cb(drakvuf_t,
  * The solution is to inject delay execution call until "MmCopyVirtualMemory"
  * finish.
  */
-event_response_t win_procdump2::clean_process_memory_cb(drakvuf_t,
+void win_procdump2::clean_process_memory_cb(drakvuf_t,
     drakvuf_trap_info_t* info)
 {
     std::shared_ptr<win_procdump2_ctx> ctx = get_active_task(info);
@@ -381,30 +375,37 @@ event_response_t win_procdump2::clean_process_memory_cb(drakvuf_t,
             PROCDUMP2_DEBUG_CTX(info, ctx, "\t> Working thread finished.");
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*****************************************************************************
  *                               Dispatchers                                 *
  *****************************************************************************/
 
-event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
+void win_procdump2::dispatcher(drakvuf_trap_info_t* info)
 {
     if (drakvuf_lookup_injection(drakvuf, info))
         drakvuf_remove_injection(drakvuf, info);
 
+    // Another injection owns this thread (another plugin's injected call, the sample's injector): not here
+    if (drakvuf_lookup_injection(drakvuf, info))
+    {
+        PROCDUMP2_DEBUG(info, "Thread busy with another injection");
+        return;
+    }
+
+    this->restored_rsp = 0;
     if (auto ctx = continues_task(info))
     {
         dispatch_active(info, ctx);
-        return VMI_EVENT_RESPONSE_NONE;
+        this->restored_rsp = 0;
+        return;
     }
 
     /* Check if there is something to processes. */
     if (!is_plugin_active())
     {
         PROCDUMP2_DEBUG(info, "Nothing to dispatch");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     /* Search first pending task. */
@@ -419,7 +420,7 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
     if (info->proc_data.pid != info->attached_proc_data.pid)
     {
         PROCDUMP2_DEBUG(info, "Skip thread attached to other process");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     for (auto it = this->pending.cbegin(), next_it = it; it != this->pending.cend(); it = next_it)
@@ -428,12 +429,9 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
         auto ctx = it->second;
         if (dispatch_pending(info, ctx))
         {
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
-
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void win_procdump2::dispatch_active(drakvuf_trap_info_t* info, std::shared_ptr<win_procdump2_ctx> ctx)
@@ -495,19 +493,30 @@ bool win_procdump2::dispatch_pending(drakvuf_trap_info_t* info, std::shared_ptr<
 {
     bool result = false;
 
-    switch (ctx->stage())
+    try
     {
-        case procdump_stage::pending:
-            result = dispatch_pending_pending(info, ctx);
-            break;
+        switch (ctx->stage())
+        {
+            case procdump_stage::pending:
+                result = dispatch_pending_pending(info, ctx);
+                break;
 
-        case procdump_stage::suspend:
-            result = dispatch_pending_suspend(info, ctx);
-            break;
+            case procdump_stage::suspend:
+                result = dispatch_pending_suspend(info, ctx);
+                break;
 
-        default:
-            PROCDUMP2_DEBUG_CTX(info, ctx, "Wait pending stage here");
-            break;
+            default:
+                PROCDUMP2_DEBUG_CTX(info, ctx, "Wait pending stage here");
+                break;
+        }
+    }
+    catch (int)
+    {
+        // The first injected call failed, e.g. another callback of this event already changes the registers:
+        // give the thread back and keep the task pending (the worker state was the only change)
+        PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to start in this thread, keep pending");
+        unstore_worker(info, ctx);
+        result = false;
     }
 
     PROCDUMP2_DEBUG_CTX(info, ctx, "Dispatch pending process: %s",
@@ -1117,7 +1126,7 @@ bool win_procdump2::dispatch_new_get_target_info(drakvuf_trap_info_t* info,
      *
      * If this true:
      * - Don't create new task.
-     * - Return VMI_EVENT_RESPONSE_NONE.
+     * - Return without changing the thread.
      * - Current process continue execution of NtTerminateProcess.
      * - Target process would resume.
      * - Target process would be suspended with the plug-in.
@@ -1299,14 +1308,14 @@ void win_procdump2::allocate_pool(
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 3> args{};
     init_int_argument(&args[0], 0); // NonPagedPool
     init_int_argument(&args[1], ctx->POOL_SIZE_IN_PAGES * VMI_PS_4KB);
     init_int_argument(&args[2], 0);
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), malloc_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), malloc_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject ExAllocatePoolWithTag");
         throw -1;
@@ -1323,7 +1332,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx, addr_t addr, size_t size)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     uint64_t read_bytes = 0;
     std::array<argument, 7> args{};
@@ -1335,7 +1344,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
     init_int_argument(&args[5], 0); // UserMode (TODO Is this correct?)
     init_struct_argument(&args[6], read_bytes);
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), copy_virt_mem_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), copy_virt_mem_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject MmCopyVirtualMemory");
         throw -1;
@@ -1354,10 +1363,10 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
 void win_procdump2::get_irql(drakvuf_trap_info_t* info, std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     // TODO We should check if CR8 probing would be sufficient and leave comment here.
-    if (!inject_function_call(drakvuf, info, &regs, nullptr, 0, current_irql_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, nullptr, 0, current_irql_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject KeGetCurrentIrql");
         throw -1;
@@ -1374,7 +1383,7 @@ void win_procdump2::lookup_process(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 2> args{};
     addr_t process = 0;
@@ -1382,7 +1391,7 @@ void win_procdump2::lookup_process(drakvuf_trap_info_t* info,
     init_int_argument(&args[0], ctx->target_process_pid);
     init_struct_argument(&args[1], process);
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), this->lookup_process_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), this->lookup_process_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject PsLookupProcessByProcessId");
         throw -1;
@@ -1402,13 +1411,13 @@ void win_procdump2::deref_process(drakvuf_trap_info_t* info,
     g_assert(ctx->referenced_process_base);
 
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
 
     init_int_argument(&args[0], ctx->referenced_process_base);
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), this->deref_object_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), this->deref_object_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject ObfDereferenceObject");
         throw -1;
@@ -1425,12 +1434,12 @@ void win_procdump2::resume(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], ctx->target_process_base());
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), resume_process_va, ctx->working.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), resume_process_va, ctx->working.set_stack_marker()))
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to inject PsResumeProcess");
         throw -1;
@@ -1455,12 +1464,12 @@ void win_procdump2::suspend(drakvuf_trap_info_t* info,
     return_ctx& ret_ctx)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], task_ctx->target_process_base());
 
-    if ( !inject_function_call(drakvuf, info, &regs, args.data(), args.size(),
+    if ( DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(),
             suspend_process_va, ret_ctx.set_stack_marker()) )
     {
         PROCDUMP2_DEBUG(info, "Failed to inject PsSuspendProcess");
@@ -1479,7 +1488,7 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
     uint16_t msec)
 {
     x86_registers_t regs;
-    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    injection_regs(info, &regs);
 
     std::array<argument, 3> args{};
     int64_t interval = -10000 * static_cast<int64_t>(msec);
@@ -1488,7 +1497,7 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
     init_int_argument(&args[1], 1); // Alertable
     init_struct_argument(&args[2], interval);
 
-    if (!inject_function_call(drakvuf, info, &regs, args.data(), args.size(), delay_execution_va, ctx.set_stack_marker()))
+    if (DRAKVUF_MUTATE_OK != inject_function_call(drakvuf, info, &regs, args.data(), args.size(), delay_execution_va, ctx.set_stack_marker()))
     {
         PROCDUMP2_DEBUG(info, "Failed to inject KeDelayExecutionThread");
         throw -1;
@@ -1503,6 +1512,13 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
 /*****************************************************************************
  *                                 Routines                                  *
  *****************************************************************************/
+
+void win_procdump2::injection_regs(drakvuf_trap_info_t* info, x86_registers_t* regs)
+{
+    memcpy(regs, info->regs, sizeof(x86_registers_t));
+    if (this->restored_rsp)
+        regs->rsp = this->restored_rsp;
+}
 
 std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_info_t* info)
 {
@@ -1535,7 +1551,7 @@ std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_in
                 * This is crucial because lots of injections could exhaust the
                 * kernel stack.
                 */
-            info->regs->rsp = ctx->working.regs.rsp;
+            this->restored_rsp = ctx->working.regs.rsp;
             return ctx;
         }
     }
@@ -1789,7 +1805,7 @@ void win_procdump2::read_vm(addr_t dtb,
     auto num_pages = size / VMI_PS_4KB;
     auto access_ptrs = new void* [num_pages] { 0 };
 
-    if (VMI_SUCCESS == vmi_mmap_guest(vmi, &vmi_ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS == drakvuf_mmap_guest_ro(drakvuf, &vmi_ctx, num_pages, access_ptrs))
     {
         for (size_t i = 0; i < num_pages; ++i)
         {
@@ -1814,7 +1830,7 @@ void win_procdump2::read_vm(addr_t dtb,
 
 void win_procdump2::restore(drakvuf_trap_info_t* info, return_ctx& ctx)
 {
-    drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &ctx.regs, true);
+    drakvuf_set_registers(drakvuf, info, &ctx.regs);
     ctx.restored = true;
 }
 
@@ -1833,6 +1849,16 @@ void win_procdump2::store_worker(drakvuf_trap_info_t* info,
     this->working_threads.insert(info->attached_proc_data.tid);
     this->pending.erase(ctx->target_process_pid);
     this->active[ctx->target_process_pid] = ctx;
+}
+
+/* undo store_worker: the task did not start in this thread */
+void win_procdump2::unstore_worker(drakvuf_trap_info_t* info,
+    std::shared_ptr<win_procdump2_ctx> ctx)
+{
+    if (this->working_threads.erase(info->attached_proc_data.tid) == 0)
+        return;
+    this->active.erase(ctx->target_process_pid);
+    this->pending[ctx->target_process_pid] = ctx;
 }
 
 void win_procdump2::restore_worker(drakvuf_trap_info_t* info,
@@ -2123,8 +2149,8 @@ void win_procdump2::start_dump_processes_on_stop()
     // On first stop call we collect PIDs for dump
 
     std::vector<vmi_pid_t> pids;
-    if (dump_process_on_finish)
-        pids.push_back(dump_process_on_finish);
+    if (dump_process_on_finish && *dump_process_on_finish)
+        pids.push_back(*dump_process_on_finish);
     if (dump_new_processes_on_finish)
     {
         auto running_processes_on_finish = get_running_processes();

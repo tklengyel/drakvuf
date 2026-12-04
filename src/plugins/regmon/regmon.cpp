@@ -174,12 +174,12 @@ void regmon::print_registry_call_info(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     );
 }
 
-event_response_t regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle,
     char const* value_name,
     char const* data )
 {
-    if (!key_handle) return 0;
+    if (!key_handle) return;
 
     gchar* key_path = drakvuf_reg_keyhandle_path( drakvuf, info, key_handle );
 
@@ -187,8 +187,6 @@ event_response_t regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* i
         print_registry_call_info(drakvuf, info, key_path, value_name, data, 0);
 
     g_free( key_path );
-
-    return 0;
 }
 
 static char const* get_value_name(unicode_string_t* us)
@@ -196,7 +194,7 @@ static char const* get_value_name(unicode_string_t* us)
     return (us && us->length > 0) ? reinterpret_cast<char const*>(us->contents) : "(Default)";
 }
 
-event_response_t regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle,
     addr_t value_name_addr, bool with_value_name,
     char const* data )
@@ -209,20 +207,18 @@ event_response_t regmon::log_reg_impl( drakvuf_t drakvuf, drakvuf_trap_info_t* i
         value_name = get_value_name(value_name_us);
     }
 
-    auto status = log_reg_impl(drakvuf, info, key_handle, value_name, data);
+    log_reg_impl(drakvuf, info, key_handle, value_name, data);
 
     if (value_name_us) vmi_free_unicode_str(value_name_us);
-
-    return status;
 }
 
-event_response_t regmon::log_reg_key( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_key( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle)
 {
     return log_reg_impl(drakvuf, info, key_handle, 0L, false, nullptr);
 }
 
-event_response_t regmon::log_reg_key_value( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_key_value( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle, addr_t value_name_addr )
 {
     return log_reg_impl(drakvuf, info, key_handle, value_name_addr, true, nullptr);
@@ -267,7 +263,7 @@ char* regmon::get_key_path_from_attr(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     return key_path;
 }
 
-event_response_t regmon::log_reg_objattr(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t attr, uint32_t reg_opts)
+void regmon::log_reg_objattr(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t attr, uint32_t reg_opts)
 {
     char* key_path = get_key_path_from_attr(drakvuf, info, attr);
 
@@ -275,8 +271,6 @@ event_response_t regmon::log_reg_objattr(drakvuf_t drakvuf, drakvuf_trap_info_t*
         print_registry_call_info(drakvuf, info, key_path, nullptr, nullptr, reg_opts);
 
     g_free(key_path);
-
-    return 0;
 }
 
 unicode_string_t* regmon::get_data_as_string( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
@@ -352,25 +346,23 @@ unicode_string_t* regmon::get_data_as_string( drakvuf_t drakvuf, drakvuf_trap_in
     return data_us;
 }
 
-event_response_t regmon::log_reg_key_value_data( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_key_value_data( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle, addr_t value_name_addr,
     uint32_t type, addr_t data_addr, size_t data_size )
 {
     unicode_string_t* data_us = get_data_as_string(drakvuf, info, type, data_addr, data_size);
 
     if ( !data_us )
-        return 0;
+        return;
 
     char const* data = (char const*)data_us->contents;
-    auto status = log_reg_impl( drakvuf, info, key_handle, value_name_addr, true, data );
+    log_reg_impl( drakvuf, info, key_handle, value_name_addr, true, data );
 
     free(data_us->contents);
     free(data_us);
-
-    return status;
 }
 
-event_response_t regmon::log_reg_key_value_entries( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+void regmon::log_reg_key_value_entries( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint64_t key_handle, addr_t value_entries_addr, size_t value_entries_count )
 {
     /*
@@ -411,7 +403,7 @@ event_response_t regmon::log_reg_key_value_entries( drakvuf_t drakvuf, drakvuf_t
     return log_reg_impl(drakvuf, info, key_handle, value_names.c_str(), nullptr);
 }
 
-event_response_t regmon::delete_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::delete_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwDeleteKey(
@@ -422,7 +414,7 @@ event_response_t regmon::delete_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* 
     return log_reg_key( drakvuf, info, key_handle );
 }
 
-event_response_t regmon::set_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::set_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwSetValueKey(
@@ -442,7 +434,7 @@ event_response_t regmon::set_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_
     return log_reg_key_value_data( drakvuf, info, key_handle, value_name_addr, type, data_addr, data_size );
 }
 
-event_response_t regmon::delete_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::delete_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwDeleteValueKey(
@@ -455,7 +447,7 @@ event_response_t regmon::delete_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_in
     return log_reg_key_value( drakvuf, info, key_handle, value_name_addr );
 }
 
-event_response_t regmon::create_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::create_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwCreateKey(
@@ -473,7 +465,7 @@ event_response_t regmon::create_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* 
     return log_reg_objattr( drakvuf, info, objattr_addr, create_options );
 }
 
-event_response_t regmon::create_key_transacted_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::create_key_transacted_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwCreateKeyTransacted(
@@ -492,7 +484,7 @@ event_response_t regmon::create_key_transacted_cb( drakvuf_t drakvuf, drakvuf_tr
     return log_reg_objattr( drakvuf, info, objattr_addr, create_options );
 }
 
-event_response_t regmon::enumerate_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::enumerate_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwEnumerateKey(
@@ -508,7 +500,7 @@ event_response_t regmon::enumerate_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_
     return log_reg_key( drakvuf, info, key_handle );
 }
 
-event_response_t regmon::enumerate_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::enumerate_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwEnumerateValueKey(
@@ -524,7 +516,7 @@ event_response_t regmon::enumerate_value_key_cb( drakvuf_t drakvuf, drakvuf_trap
     return log_reg_key( drakvuf, info, key_handle );
 }
 
-event_response_t regmon::open_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::open_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwOpenKey(
@@ -537,7 +529,7 @@ event_response_t regmon::open_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* in
     return log_reg_objattr( drakvuf, info, objattr_addr, 0 );
 }
 
-event_response_t regmon::open_key_ex_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::open_key_ex_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwOpenKeyEx(
@@ -552,7 +544,7 @@ event_response_t regmon::open_key_ex_cb( drakvuf_t drakvuf, drakvuf_trap_info_t*
     return log_reg_objattr( drakvuf, info, objattr_addr, open_options );
 }
 
-event_response_t regmon::open_key_transacted_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::open_key_transacted_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwOpenKeyTransacted(
@@ -566,7 +558,7 @@ event_response_t regmon::open_key_transacted_cb( drakvuf_t drakvuf, drakvuf_trap
     return log_reg_objattr( drakvuf, info, objattr_addr, 0 );
 }
 
-event_response_t regmon::open_key_transacted_ex_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::open_key_transacted_ex_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwOpenKeyTransactedEx(
@@ -582,7 +574,7 @@ event_response_t regmon::open_key_transacted_ex_cb( drakvuf_t drakvuf, drakvuf_t
     return log_reg_objattr( drakvuf, info, objattr_addr, open_options );
 }
 
-event_response_t regmon::query_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::query_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwQueryKey(
@@ -597,7 +589,7 @@ event_response_t regmon::query_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* i
     return log_reg_key( drakvuf, info, key_handle );
 }
 
-event_response_t regmon::query_multiple_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::query_multiple_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     __kernel_entry NTSTATUS NtQueryMultipleValueKey(
@@ -615,7 +607,7 @@ event_response_t regmon::query_multiple_value_key_cb( drakvuf_t drakvuf, drakvuf
     return log_reg_key_value_entries( drakvuf, info, key_handle, value_entries_addr, value_entries_count );
 }
 
-event_response_t regmon::query_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
+void regmon::query_value_key_cb( drakvuf_t drakvuf, drakvuf_trap_info_t* info )
 {
     /*
     NTSYSAPI NTSTATUS ZwQueryValueKey(

@@ -191,6 +191,15 @@ struct injector
     drakvuf_trap_t bp;
     GSList* memtraps;
 
+    // The hijacked thread is registered in drakvuf's injection table (drakvuf_insert_exclusive_injection)
+    // from the first injected call until inject() returns.
+    bool injection_registered;
+    vmi_pid_t injection_reg_pid;
+    uint32_t injection_reg_tid;
+
+    // exitthread: the CR3 trap that waits for the thread to exit, removed when the injection ends
+    drakvuf_trap_t* exit_wait_trap;
+
     // Used only on x64
     size_t offsets[OFFSET_MAX];
 

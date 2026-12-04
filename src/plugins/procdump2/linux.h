@@ -168,7 +168,7 @@ private:
     void save_file_metadata(std::shared_ptr<linux_procdump_task_t> task);
     std::vector<vmi_pid_t> get_running_processes();
 
-    event_response_t do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 };
 
 #endif

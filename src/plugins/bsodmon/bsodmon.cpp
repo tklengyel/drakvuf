@@ -219,7 +219,7 @@ static void dump_system(
     fclose(fp);
 }
 
-static event_response_t hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     bsodmon* f = static_cast<bsodmon*>(info->trap->data);
 
@@ -253,8 +253,6 @@ static event_response_t hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     if ( f->abort_on_bsod )
         drakvuf_interrupt( drakvuf, SIGDRAKVUFKERNELPANIC);
-
-    return 0;
 }
 
 bsodmon::bsodmon(drakvuf_t drakvuf, bool _abort_on_bsod, const char* _crashdump_dir, output_format_t output)

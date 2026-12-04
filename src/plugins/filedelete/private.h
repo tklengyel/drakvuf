@@ -106,9 +106,16 @@
 #define FILEDELETE_PRIVATE_H
 
 #define FILE_DISPOSITION_INFORMATION 13
+#define FILE_DISPOSITION_INFORMATION_EX 64
+#define FILE_DISPOSITION_DELETE 0x1
 #define FILE_DELETE_ON_CLOSE 0x1000
+// Bound on the subsection chain of one control area (a cycle in a damaged chain must end)
+#define MAX_SUBSECTIONS 0x10000
+// _MMPTE_TRANSITION / _MMPTE_PROTOTYPE bits of a PTE that is not valid
+#define MMPTE_PROTOTYPE (1ULL << 10)
+#define MMPTE_TRANSITION (1ULL << 11)
 
-namespace filedelete
+namespace filedelete_ns
 {
 
 enum offset
@@ -188,8 +195,12 @@ struct wrapper_t
 {
     filedelete* f;
     bool is32bit;
+    // The thread's registers as this plugin changes them in the current callback (set with drakvuf_set_registers)
+    x86_registers_t regs;
 
     handle_t handle;
+    char* filename;                     // of the handle when the injection started (g_strdup)
+    file_extraction_reason_t reason;
     uint64_t fo_flags;
     uint64_t file_size;
     uint64_t file_offset;
@@ -290,16 +301,16 @@ static const uint64_t BYTES_TO_READ = 0x10000;
 /**************************************
  * ## Callbacks for injected functions
  *************************************/
-event_response_t exfreepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t waitobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t injected_createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t close_handle_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t unmapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-event_response_t memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void exfreepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void waitobject_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void injected_createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void close_handle_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void unmapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 /***************************
  * ## Helpers for injection

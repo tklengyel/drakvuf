@@ -182,15 +182,15 @@ private:
     addr_t memcpy_va = 0;
 
     /* Hook handlers */
-    event_response_t setinformation_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t writefile_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t writefile_ret_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void setinformation_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void writefile_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void writefile_ret_cb(drakvuf_t, drakvuf_trap_info_t*);
     void writefile_cb_impl(drakvuf_t, drakvuf_trap_info_t*, task_t&, uint64_t, uint64_t);
-    event_response_t close_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t createsection_cb (drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t createfile_cb (drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t openfile_cb (drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t createfile_ret_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void close_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void createsection_cb (drakvuf_t, drakvuf_trap_info_t*);
+    void createfile_cb (drakvuf_t, drakvuf_trap_info_t*);
+    void openfile_cb (drakvuf_t, drakvuf_trap_info_t*);
+    void createfile_ret_cb(drakvuf_t, drakvuf_trap_info_t*);
     void createfile_cb_impl(drakvuf_t, drakvuf_trap_info_t*, addr_t handle, bool, bool);
 
     /* Dispatchers */

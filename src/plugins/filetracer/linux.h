@@ -149,35 +149,35 @@ public:
 
     /* Callbacks */
     // File operations callbacks
-    event_response_t open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t close_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t llseek_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t memfd_create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t mknod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t rename_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t truncate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t allocate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void close_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void llseek_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void memfd_create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void mknod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void rename_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void truncate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void allocate_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     // File attributes change callbacks
-    event_response_t chmod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t chown_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t utimes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t access_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void chmod_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void chown_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void utimes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void access_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     // Directory operations callbacks
-    event_response_t mkdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t rmdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t chdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t chroot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void mkdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void rmdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void chdir_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void chroot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     // Link operations callbacks
-    event_response_t link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t unlink_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t symbolic_link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t read_link_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void unlink_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void symbolic_link_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void read_link_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Return callbacks */
-    event_response_t open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t memfd_create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void memfd_create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Helper functions */
     void print_info(drakvuf_t drakvuf, drakvuf_trap_info_t* info, linux_data* params);

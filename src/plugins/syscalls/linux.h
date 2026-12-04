@@ -123,8 +123,8 @@ public:
     void print_syscall(drakvuf_t drakvuf, drakvuf_trap_info_t* info, std::vector<uint64_t> arguments);
 
     // Callbacks
-    event_response_t linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     bool trap_syscall_table_entries(drakvuf_t drakvuf);
 

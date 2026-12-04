@@ -128,7 +128,7 @@ private:
     uint32_t                                             timeout{0};
     // TODO Use `std::filesystem::path`
     std::string const                                    procdump_dir;
-    vmi_pid_t const                                      dump_process_on_finish;
+    std::shared_ptr<const vmi_pid_t> const               dump_process_on_finish;
     bool const                                           dump_new_processes_on_finish;
     dump_compression_t const                             dump_compression;
 
@@ -198,13 +198,13 @@ private:
     uint32_t                version_information{0};
 
     /* Hook handlers */
-    event_response_t deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t terminate_process_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t delay_execution_cb(drakvuf_t, drakvuf_trap_info_t*);
-    event_response_t clean_process_memory_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void deliver_apc_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void terminate_process_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void delay_execution_cb(drakvuf_t, drakvuf_trap_info_t*);
+    void clean_process_memory_cb(drakvuf_t, drakvuf_trap_info_t*);
 
     /* Dispatchers */
-    event_response_t dispatcher(drakvuf_trap_info_t*);
+    void dispatcher(drakvuf_trap_info_t*);
     void dispatch_active(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     bool dispatch_new(drakvuf_trap_info_t*);
     bool dispatch_pending(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
@@ -285,6 +285,12 @@ private:
     /* Routines */
     void check_stack_marker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>, procdump2_ns::return_ctx&);
     std::shared_ptr<procdump2_ns::win_procdump2_ctx> continues_task(drakvuf_trap_info_t*);
+    /*
+     * The stack pointer the injected calls of the current callback start from when it continues a task (its stack
+     * before the previous injected call, so that the injections do not exhaust the kernel stack); 0: the callback's
+     */
+    addr_t restored_rsp = 0;
+    void injection_regs(drakvuf_trap_info_t*, x86_registers_t*);
     /* The function erases task context from "this->active".
      * So be carefull while iterating over it.
      */
@@ -303,6 +309,7 @@ private:
     void restore(drakvuf_trap_info_t*, procdump2_ns::return_ctx&);
     void restore_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void store_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
+    void unstore_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void save_file_metadata(std::shared_ptr<procdump2_ns::win_procdump2_ctx>, proc_data_t*);
     bool start_copy_memory(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void start_dump_process(vmi_pid_t);

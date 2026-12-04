@@ -112,7 +112,7 @@
 
 using namespace ptracemon_ns;
 
-event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto vmi = vmi_lock_guard(drakvuf);
     addr_t pt_regs = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -121,7 +121,7 @@ event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     if (VMI_FAILURE == vmi_read_64_va(vmi, pt_regs + this->offsets[PT_REGS_RDI], 0, &request))
     {
         PRINT_DEBUG("[PTRACEMON] Failed to get rdi from pt_regs\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     auto request_str = ptrace_request_to_str((ptrace_request_t)request);
 
@@ -129,21 +129,21 @@ event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     if (VMI_FAILURE == vmi_read_64_va(vmi, pt_regs + this->offsets[PT_REGS_RSI], 0, &pid))
     {
         PRINT_DEBUG("[PTRACEMON] Failed to get rsi from pt_regs\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     addr_t target_process_base, dtb;
     if (!drakvuf_get_process_by_pid(drakvuf, (vmi_pid_t)pid, &target_process_base, &dtb))
     {
         PRINT_DEBUG("[PTRACEMON] Failed to get target process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     proc_data_t target_process_data;
     if (!drakvuf_get_process_data(drakvuf, target_process_base, &target_process_data))
     {
         PRINT_DEBUG("[PTRACEMON] Probably process already died\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     fmt::print(this->m_output_format, "ptracemon", drakvuf, info,
@@ -153,8 +153,6 @@ event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     );
 
     g_free(const_cast<char*>(target_process_data.name));
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 ptracemon::ptracemon(drakvuf_t drakvuf, output_format_t output) : pluginex(drakvuf, output)

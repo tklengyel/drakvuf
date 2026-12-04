@@ -128,10 +128,10 @@ public:
 
     bool setup_win32k_syscalls(drakvuf_t drakvuf);
 
-    event_response_t load_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t create_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t create_process_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void load_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void create_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void create_process_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     bool trap_syscall_table_entries(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t cr3, bool ntos, addr_t base, std::array<addr_t, 2> _sst, json_object* json);
     virtual char* win_extract_string(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const syscalls_ns::arg_t& arg, addr_t val);

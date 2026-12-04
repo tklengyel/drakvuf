@@ -231,7 +231,7 @@ static void process_visitor(drakvuf_t drakvuf, addr_t process, void* pass_ctx)
     plugin->live_processes.insert(pid);
 }
 
-static event_response_t load_unload_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void load_unload_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<dkommon>(info);
     addr_t entry = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -260,11 +260,9 @@ static event_response_t load_unload_driver_cb(drakvuf_t drakvuf, drakvuf_trap_in
         }
         vmi_free_unicode_str(drvname);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<dkommon>(info);
     uint64_t process = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -273,12 +271,12 @@ static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!drakvuf_get_process_pid(drakvuf, process, &pid))
     {
         PRINT_DEBUG("[DKOMMON] Failed to read process pid\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Skip if already dead
     if (std::find(plugin->dead_processes.begin(), plugin->dead_processes.end(), pid) != plugin->dead_processes.end())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t list_entry_va = process + plugin->offsets[EPROCESS_ACTIVEPROCESSLINKS];
     addr_t flink = 0;
@@ -308,24 +306,21 @@ done:
     plugin->dead_processes.insert(pid);
 
     PRINT_DEBUG("[DKOMMON] Terminating process %d\n", (vmi_pid_t)pid);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t delete_service_return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void delete_service_return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = get_trap_params<srv_result_t>(info);
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto plugin = get_trap_plugin<dkommon>(info);
     if (info->regs->rax == 0)
         plugin->loaded_services.erase(params->srv_record);
     plugin->destroy_trap(info->trap);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t delete_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void delete_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<dkommon*>(info->trap->data);
     auto srv_record = drakvuf_get_function_argument(drakvuf, info, 2);
@@ -334,7 +329,7 @@ static event_response_t delete_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         auto trap = plugin->register_trap<srv_result_t>(info, delete_service_return_cb, breakpoint_by_pid_searcher());
         if (!trap)
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         auto params = get_trap_params<srv_result_t>(trap);
         params->set_result_call_params(info);
@@ -344,29 +339,26 @@ static event_response_t delete_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         plugin->loaded_services.erase(srv_record);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t add_service_return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void add_service_return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = get_trap_params<srv_result_t>(info);
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto plugin = get_trap_plugin<dkommon>(info);
     vmi_lock_guard vmi(drakvuf);
     if (VMI_SUCCESS != vmi_read_addr_va(vmi, params->srv_record, info->proc_data.pid, &params->srv_record))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
 
     if (info->regs->rax == 0)
         plugin->loaded_services.insert(params->srv_record);
     plugin->destroy_trap(info->trap);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t add_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void add_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<dkommon*>(info->trap->data);
     addr_t srv_record;
@@ -375,7 +367,7 @@ static event_response_t add_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         auto srv_record_ptr = drakvuf_get_function_argument(drakvuf, info, 3);
         auto trap = plugin->register_trap<srv_result_t>(info, add_service_return_cb, breakpoint_by_pid_searcher());
         if (!trap)
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         auto params = get_trap_params<srv_result_t>(trap);
         params->set_result_call_params(info);
@@ -386,10 +378,9 @@ static event_response_t add_service_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         srv_record = drakvuf_get_function_argument(drakvuf, info, 2);
         plugin->loaded_services.insert(srv_record);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t insert_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void insert_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<dkommon>(info);
     addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -398,15 +389,13 @@ static event_response_t insert_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!drakvuf_get_process_pid(drakvuf, process, &pid))
     {
         PRINT_DEBUG("[DKOMMON] Failed to read process pid\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     PRINT_DEBUG("[DKOMMON] Inserting process %d\n", pid);
     plugin->live_processes.insert(pid);
     // In case new process is created with the same pid
     plugin->dead_processes.erase(pid);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static inline bool is_matched(const uint8_t* memory, const std::vector<uint8_t>& signature)
@@ -430,7 +419,7 @@ bool dkommon::find_services_db(vmi_instance_t vmi)
         .addr = srv_module_base
     );
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &ctx, access_ptrs.size(), PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &ctx, access_ptrs.size(), access_ptrs.data()))
         return false;
 
     const auto& signature = this->winver == win_7_sp1_ver ? win_7_srv_signature : win_10_srv_signature;

@@ -122,7 +122,7 @@ public:
 
     virtual bool stop_impl() override;
 
-    event_response_t usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info);
+    void usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info);
 
     std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>> ret_hooks;
 };

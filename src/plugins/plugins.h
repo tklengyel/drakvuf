@@ -139,10 +139,8 @@ enum dump_compression_t
 struct plugins_options
 {
     const char* dump_folder;            // PLUGIN_FILEDELETE, PLUGIN_FILEEXTRACTOR
-#ifdef PLUGIN_ENABLE_FILEDELETE
     bool dump_modified_files;           // PLUGIN_FILEDELETE
     bool filedelete_use_injector;       // PLUGIN_FILEDELETE
-#endif
     uint32_t fileextractor_timeout;     // PLUGIN_FILEEXTRACTOR
     uint64_t fileextractor_hash;        // PLUGIN_FILEEXTRACTOR
     uint64_t fileextractor_extract;     // PLUGIN_FILEEXTRACTOR
@@ -183,7 +181,7 @@ struct plugins_options
     const char* procdump_dir;           // PLUGIN_PROCDUMP
     dump_compression_t procdump_compression_method = DUMP_COMPRESSION_NONE; // PLUGIN_PROCDUMP*
     bool procdump_use_maple_tree = false; // PLUGIN_PROCDUMP2
-    vmi_pid_t procdump_on_finish;       // PLUGIN_PROCDUMP2
+    std::shared_ptr<vmi_pid_t> procdump_on_finish; // PLUGIN_PROCDUMP2: set after the injection
     bool procdump_new_processes_on_finish; // PLUGIN_PROCDUMP2
     std::shared_ptr<std::unordered_map<vmi_pid_t, bool>> terminated_processes; // PLUGIN_PROCDUMP
     const char* hal_profile;            // PLUGIN_PROCDUMP2

@@ -699,7 +699,7 @@ void win_filetracer::print_eof_file_info(vmi_instance_t vmi, drakvuf_t drakvuf, 
     g_free(filename_);
 }
 
-event_response_t win_filetracer::create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::create_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<win_data>(info);
 
@@ -735,10 +735,9 @@ event_response_t win_filetracer::create_file_ret_cb(drakvuf_t drakvuf, drakvuf_t
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::create_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     __kernel_entry NTSTATUS NtCreateFile(
@@ -770,7 +769,7 @@ event_response_t win_filetracer::create_file_cb(drakvuf_t drakvuf, drakvuf_trap_
     if (!handle)
     {
         PRINT_DEBUG("filetracer: Null pointer pHandle in CreateFile\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Create new trap for return callback
@@ -793,11 +792,9 @@ event_response_t win_filetracer::create_file_cb(drakvuf_t drakvuf, drakvuf_trap_
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<win_data>(info);
 
@@ -833,10 +830,9 @@ event_response_t win_filetracer::open_file_ret_cb(drakvuf_t drakvuf, drakvuf_tra
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     __kernel_entry NTSTATUS NtOpenFile(
@@ -860,7 +856,7 @@ event_response_t win_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_in
     if (!handle)
     {
         PRINT_DEBUG("filetracer: Null pointer pHandle in NtOpenFile\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto hook = this->createReturnHook<win_data>(info, &win_filetracer::open_file_ret_cb, info->trap->name,
@@ -880,11 +876,9 @@ event_response_t win_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_in
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::open_directory_object_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::open_directory_object_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     NTSTATUS WINAPI NtOpenDirectoryObject(
@@ -898,11 +892,9 @@ event_response_t win_filetracer::open_directory_object_cb(drakvuf_t drakvuf, dra
     auto [succ, file_attrs] = objattr_read(drakvuf, info, attrs);
     if (succ)
         print_file_obj_info(drakvuf, info, file_attrs);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::query_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<win_data>(info);
 
@@ -915,10 +907,9 @@ event_response_t win_filetracer::query_attributes_file_ret_cb(drakvuf_t drakvuf,
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::query_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     NTSTATUS NtQueryAttributesFile(
@@ -944,11 +935,9 @@ event_response_t win_filetracer::query_attributes_file_cb(drakvuf_t drakvuf, dra
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::query_full_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_full_attributes_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<win_data>(info);
 
@@ -961,10 +950,9 @@ event_response_t win_filetracer::query_full_attributes_file_ret_cb(drakvuf_t dra
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::query_full_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_full_attributes_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     NTSTATUS NtQueryFullAttributesFile(
@@ -990,8 +978,6 @@ event_response_t win_filetracer::query_full_attributes_file_cb(drakvuf_t drakvuf
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 // TODO Remove hard-code. Retrieve from Volatility3 profile: profile["enums"]["_FILE_INFORMATION_CLASS"]
@@ -1001,7 +987,7 @@ event_response_t win_filetracer::query_full_attributes_file_cb(drakvuf_t drakvuf
 #define FILE_DISPOSITION_INFORMATION_EX 64
 #define FILE_END_OF_FILE_INFORMATION 20
 
-event_response_t win_filetracer::set_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::set_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t fileinfo = drakvuf_get_function_argument(drakvuf, info, 3);
@@ -1051,11 +1037,9 @@ event_response_t win_filetracer::set_information_file_cb(drakvuf_t drakvuf, drak
         default:
             break;
     };
-
-    return 0;
 }
 
-event_response_t win_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     NTSTATUS NtReadFile(
@@ -1073,10 +1057,9 @@ event_response_t win_filetracer::read_file_cb(drakvuf_t drakvuf, drakvuf_trap_in
     uint64_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     if (handle)
         print_file_read_info(drakvuf, info, handle);
-    return 0;
 }
 
-event_response_t win_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     __kernel_entry NTSYSCALLAPI NTSTATUS NtWriteFile(
@@ -1094,14 +1077,13 @@ event_response_t win_filetracer::write_file_cb(drakvuf_t drakvuf, drakvuf_trap_i
     uint64_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     if (handle)
         print_file_read_info(drakvuf, info, handle);
-    return 0;
 }
 
 #define FileBasicInformation 4
 #define FileAllInformation 18
 #define FileNetworkOpenInformation 34
 
-event_response_t win_filetracer::query_information_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_information_file_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<win_data>(info);
 
@@ -1136,10 +1118,9 @@ event_response_t win_filetracer::query_information_file_ret_cb(drakvuf_t drakvuf
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_filetracer::query_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_filetracer::query_information_file_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
         __kernel_entry NTSYSCALLAPI NTSTATUS NtQueryInformationFile(
@@ -1174,8 +1155,6 @@ event_response_t win_filetracer::query_information_file_cb(drakvuf_t drakvuf, dr
         auto hookID = make_hook_id(info, params->target_rsp);
         this->ret_hooks[hookID] = std::move(hook);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* ----------------------------------------------------- */

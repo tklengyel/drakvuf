@@ -163,16 +163,16 @@ static addr_t find_pool(pool_map_t& pools)
 static bool dump_next_vads(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     procdump_ctx* ctx);
 
-static event_response_t rtlcopymemory_cb(drakvuf_t drakvuf,
+static void rtlcopymemory_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info);
 
-static event_response_t exallocatepool_cb(drakvuf_t drakvuf,
+static void exallocatepool_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info);
 
-static event_response_t complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+static void complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     procdump_ctx* ctx);
 
-static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
+static void terminate_process_cb2(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info);
 
 static bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
@@ -184,10 +184,10 @@ static bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], 0);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3))
         return false;
 
-    info->regs->rip = ctx->plugin->malloc_va;
+    ctx->regs.rip = ctx->plugin->malloc_va;
 
     ctx->bp->cb = exallocatepool_cb;
 
@@ -203,10 +203,10 @@ static bool inject_copy_memory(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], size);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (!setup_stack_locked(drakvuf, vmi, info->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3))
         return false;
 
-    info->regs->rip = ctx->plugin->memcpy_va;
+    ctx->regs.rip = ctx->plugin->memcpy_va;
 
     ctx->bp2->cb = rtlcopymemory_cb;
 
@@ -255,7 +255,7 @@ static bool read_vm(drakvuf_t drakvuf, addr_t dtb, addr_t start, size_t size,
 
     bool res = true;
     uint8_t zeros[VMI_PS_4KB] = {};
-    if (VMI_SUCCESS == vmi_mmap_guest(vmi, &vmi_ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS == drakvuf_mmap_guest_ro(drakvuf, &vmi_ctx, num_pages, access_ptrs))
     {
         for (size_t i = 0; i < num_pages; ++i)
         {
@@ -370,7 +370,7 @@ static enum rtlcopy_status dump_with_rtlcopymemory(drakvuf_t drakvuf,
             ctx->pid);
         return RTLCOPY_RETRY_WITH_MMAP;
     }
-    ctx->target_rsp = info->regs->rsp;
+    ctx->target_rsp = ctx->regs.rsp;
 
     if (idx + ptes_to_dump == total_number_of_ptes)
     {
@@ -474,7 +474,7 @@ static void free_trap(gpointer p)
     g_slice_free(drakvuf_trap_t, t);
 }
 
-static void restore_registers(drakvuf_trap_info_t* info,
+static void restore_registers(drakvuf_trap_info_t*,
     procdump_ctx* ctx)
 {
     // One could not restore all registers at once like this:
@@ -484,25 +484,25 @@ static void restore_registers(drakvuf_trap_info_t* info,
     // GS BASE on vCPU0 and start injections Windows scheduler could switch
     // thread to other vCPU1. After restoring all registers vCPU1's GS BASE
     // would point to KPCR of vCPU0.
-    info->regs->rax = ctx->saved_regs.rax;
-    info->regs->rcx = ctx->saved_regs.rcx;
-    info->regs->rdx = ctx->saved_regs.rdx;
-    info->regs->rbx = ctx->saved_regs.rbx;
-    info->regs->rbp = ctx->saved_regs.rbp;
-    info->regs->rsp = ctx->saved_regs.rsp;
-    info->regs->rdi = ctx->saved_regs.rdi;
-    info->regs->rsi = ctx->saved_regs.rsi;
-    info->regs->r8 = ctx->saved_regs.r8;
-    info->regs->r9 = ctx->saved_regs.r9;
-    info->regs->r10 = ctx->saved_regs.r10;
-    info->regs->r11 = ctx->saved_regs.r11;
-    info->regs->r12 = ctx->saved_regs.r12;
-    info->regs->r13 = ctx->saved_regs.r13;
-    info->regs->r14 = ctx->saved_regs.r14;
-    info->regs->r15 = ctx->saved_regs.r15;
+    ctx->regs.rax = ctx->saved_regs.rax;
+    ctx->regs.rcx = ctx->saved_regs.rcx;
+    ctx->regs.rdx = ctx->saved_regs.rdx;
+    ctx->regs.rbx = ctx->saved_regs.rbx;
+    ctx->regs.rbp = ctx->saved_regs.rbp;
+    ctx->regs.rsp = ctx->saved_regs.rsp;
+    ctx->regs.rdi = ctx->saved_regs.rdi;
+    ctx->regs.rsi = ctx->saved_regs.rsi;
+    ctx->regs.r8 = ctx->saved_regs.r8;
+    ctx->regs.r9 = ctx->saved_regs.r9;
+    ctx->regs.r10 = ctx->saved_regs.r10;
+    ctx->regs.r11 = ctx->saved_regs.r11;
+    ctx->regs.r12 = ctx->saved_regs.r12;
+    ctx->regs.r13 = ctx->saved_regs.r13;
+    ctx->regs.r14 = ctx->saved_regs.r14;
+    ctx->regs.r15 = ctx->saved_regs.r15;
 }
 
-static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+static void detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     procdump_ctx* ctx)
 {
     ctx->writer->finish();
@@ -536,10 +536,10 @@ static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
         ctx->bp2 = nullptr;
     }
 
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
 }
 
-static event_response_t complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+static void complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     procdump_ctx* ctx)
 {
     restore_registers(info, ctx);
@@ -548,10 +548,10 @@ static event_response_t complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     drakvuf_remove_trap(drakvuf, ctx->bp, (drakvuf_trap_free_t)free_trap);
     ctx->bp = nullptr;
 
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
 }
 
-static event_response_t rtlcopymemory_cb(drakvuf_t drakvuf,
+static void rtlcopymemory_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
@@ -559,18 +559,19 @@ static event_response_t rtlcopymemory_cb(drakvuf_t drakvuf,
         PRINT_DEBUG("[PROCDUMP] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->proc_data.pid, info->proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto ctx = static_cast<struct procdump_ctx*>(info->trap->data);
 
     if (!drakvuf_check_return_context(drakvuf, info, ctx->pid, ctx->tid, ctx->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
+    ctx->regs = *info->regs;
     ctx->target_rsp = 0;
 
     // Restore stack pointer
     // This is crucial because lots of injections could exhaust the kernel stack
-    info->regs->rsp = ctx->saved_regs.rsp;
+    ctx->regs.rsp = ctx->saved_regs.rsp;
 
     if (!read_vm(drakvuf, info->regs->cr3, ctx->pool, ctx->current_dump_size,
             ctx))
@@ -582,13 +583,13 @@ static event_response_t rtlcopymemory_cb(drakvuf_t drakvuf,
             ctx->current_dump_size, ctx->size);
     }
 
-    if (dump_next_dlls(drakvuf, info, ctx))
-        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    if (dump_next_dlls(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+        return;
     else
         return detach(drakvuf, info, ctx);
 }
 
-static event_response_t exallocatepool_cb(drakvuf_t drakvuf,
+static void exallocatepool_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
@@ -596,26 +597,27 @@ static event_response_t exallocatepool_cb(drakvuf_t drakvuf,
         PRINT_DEBUG("[PROCDUMP] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->proc_data.pid, info->proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto ctx = static_cast<struct procdump_ctx*>(info->trap->data);
 
     if (!drakvuf_check_return_context(drakvuf, info, ctx->pid, ctx->tid, ctx->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
+    ctx->regs = *info->regs;
     ctx->target_rsp = 0;
 
     // Restore stack pointer
     // This is crucial because lots of injections could exhaust the kernel stack
-    info->regs->rsp = ctx->saved_regs.rsp;
+    ctx->regs.rsp = ctx->saved_regs.rsp;
 
     if (info->regs->rax)
     {
         ctx->plugin->pools[info->regs->rax] = POOL_USED;
 
         ctx->pool = info->regs->rax;
-        if (dump_next_vads(drakvuf, info, ctx))
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+        if (dump_next_vads(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+            return;
     }
     else
         PRINT_DEBUG("[PROCDUMP] [PID:%d] Failed to allocate pool\n",
@@ -782,7 +784,7 @@ static bool prepare_mdmp_header(drakvuf_t drakvuf, drakvuf_trap_info_t* info, pr
     return true;
 }
 
-static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
+static void terminate_process_cb2(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
@@ -790,18 +792,19 @@ static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
         PRINT_DEBUG("[PROCDUMP] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->proc_data.pid, info->proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto ctx = static_cast<struct procdump_ctx*>(info->trap->data);
     if (!ctx)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
+    ctx->regs = *info->regs;
 
     if (info->attached_proc_data.pid != ctx->pid)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // The thread could change
@@ -834,13 +837,13 @@ static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
 
     // Save registers to restore process/thread state
     memcpy(&ctx->saved_regs, info->regs, sizeof(x86_registers_t));
-    if (dump_next_dlls(drakvuf, info, ctx))
-        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    if (dump_next_dlls(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+        return;
     else
         return detach(drakvuf, info, ctx);
 }
 
-static event_response_t terminate_process_cb(drakvuf_t drakvuf,
+static void terminate_process_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
@@ -848,14 +851,14 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
         PRINT_DEBUG("[PROCDUMP] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->proc_data.pid, info->proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     uint32_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
 
     // If current process terminates other one we should not dump current
     if (0 != handle && 0xffffffff != handle)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto plugin = get_trap_plugin<procdump>(info);
 
@@ -874,7 +877,7 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
                 drakvuf_interrupt(drakvuf, 1);
         }
 
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     else
     {
@@ -898,7 +901,7 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     {
         // nothing to do
         delete ctx;
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     {
         PRINT_DEBUG("[PROCDUMP] [\"%s\":%4d] [PID:%4d] [TID:%4d] [\"%s\"] "
@@ -918,17 +921,18 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     {
         PRINT_DEBUG("[PROCDUMP] Failed to create file\n");
         delete ctx;
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!prepare_mdmp_header(drakvuf, info, ctx))
     {
         delete ctx;
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Save registers to restore process/thread state
     memcpy(&ctx->saved_regs, info->regs, sizeof(x86_registers_t));
+    ctx->regs = *info->regs;
     ctx->bp = (drakvuf_trap_t*)g_slice_new0(drakvuf_trap_t);
     ctx->pool = find_pool(plugin->pools);
     ctx->bp->type = BREAKPOINT;
@@ -952,11 +956,11 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
         {
             is_continue = inject_allocate_pool(drakvuf, info, ctx);
             if (is_continue)
-                ctx->target_rsp = info->regs->rsp;
+                ctx->target_rsp = ctx->regs.rsp;
         }
 
-        if (is_continue)
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+        if (is_continue && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+            return;
     }
     else
     {

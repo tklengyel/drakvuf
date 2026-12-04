@@ -275,7 +275,7 @@ void linux_syscalls::print_syscall(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     );
 }
 
-event_response_t linux_syscalls::linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_syscalls::linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<linux_syscall_data>(info);
 
@@ -283,11 +283,9 @@ event_response_t linux_syscalls::linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t pt_regs_addr = 0;
     addr_t nr = ~0;
@@ -295,14 +293,14 @@ event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!get_pt_regs_addr(drakvuf, info, &pt_regs_addr, &nr))
     {
         PRINT_DEBUG("[SYSCALLS] Failed to get pt_regs_addr in %s\n", info->trap->name);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto arguments = build_arguments_buffer(drakvuf, info, pt_regs_addr, nr);
     this->print_syscall(drakvuf, info, arguments);
 
     if (this->disable_sysret)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto hook = this->createReturnHook<linux_syscall_data>(info, &linux_syscalls::linux_ret_cb, info->trap->name);
     auto params = libhook::GetTrapParams<linux_syscall_data>(hook->trap_);
@@ -310,8 +308,6 @@ event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 bool linux_syscalls::register_hook(char* syscall_name, uint64_t syscall_number, const syscall_t* syscall_definition, bool is_x64)

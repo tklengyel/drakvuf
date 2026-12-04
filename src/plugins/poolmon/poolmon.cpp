@@ -136,7 +136,7 @@ static GTree* pooltag_build_tree()
     return pooltags;
 }
 
-static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     poolmon* p = (poolmon*)info->trap->data;
     page_mode_t pm = drakvuf_get_page_mode(drakvuf);
@@ -163,17 +163,17 @@ static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
         ctx.addr = info->regs->rsp+12;
         if ( VMI_FAILURE == vmi_read_32(vmi, &ctx, &_tag) )
-            return 0;
+            return;
 
         memcpy(tag, &_tag, sizeof(uint32_t));
 
         ctx.addr = info->regs->rsp+8;
         if ( VMI_FAILURE == vmi_read_32(vmi, &ctx, (uint32_t*)&size) )
-            return 0;
+            return;
 
         ctx.addr = info->regs->rsp+4;
         if ( VMI_FAILURE == vmi_read_32(vmi, &ctx, (uint32_t*)&pool_type) )
-            return 0;
+            return;
     }
 
     s = (struct pooltag*)g_tree_lookup(p->pooltag_tree, tag);
@@ -204,8 +204,6 @@ static event_response_t cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         keyval("Source", source),
         keyval("Description", description)
     );
-
-    return 0;
 }
 
 /*void pool_tracker_free(vmi_instance_t vmi, vmi_event_t *event) {

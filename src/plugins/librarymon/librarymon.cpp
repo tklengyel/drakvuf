@@ -110,11 +110,11 @@
 #include "plugins/output_format.h"
 
 
-static event_response_t load_library_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void load_library_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t thread = drakvuf_get_current_thread(drakvuf, info);
     if (!thread)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto mon = get_trap_plugin<librarymon>(info);
 
@@ -135,7 +135,6 @@ static event_response_t load_library_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
     g_free(name.contents);
     g_free(path.contents);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 librarymon::librarymon(drakvuf_t drakvuf, const librarymon_config* c, output_format_t output)

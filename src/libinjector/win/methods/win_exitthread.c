@@ -109,6 +109,19 @@
 
 static event_response_t cleanup(injector_t injector, drakvuf_trap_info_t* info);
 
+static void free_exit_wait_trap(drakvuf_trap_t* trap)
+{
+    g_free(trap);
+}
+
+void remove_exit_wait_trap(injector_t injector)
+{
+    if (!injector->exit_wait_trap)
+        return;
+    drakvuf_remove_trap(injector->drakvuf, injector->exit_wait_trap, free_exit_wait_trap);
+    injector->exit_wait_trap = NULL;
+}
+
 static bool setup_exitthread_stack(injector_t injector, x86_registers_t* regs)
 {
     struct argument args[1] = { {0} };
@@ -125,7 +138,7 @@ static bool setup_exitthread_stack(injector_t injector, x86_registers_t* regs)
 
 }
 
-static event_response_t wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
     if (drakvuf_get_thread(drakvuf,
@@ -133,10 +146,9 @@ static event_response_t wait_for_thread_exit_cb(drakvuf_t drakvuf, drakvuf_trap_
     {
         PRINT_DEBUG("Target thread with PID %u and TID %u terminated\n",
             injector->target_pid, injector->target_tid);
-        drakvuf_remove_trap(drakvuf, info->trap, NULL);
+        remove_exit_wait_trap(injector);
         drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 event_response_t handle_win_exitthread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -169,6 +181,7 @@ event_response_t handle_win_exitthread(drakvuf_t drakvuf, drakvuf_trap_info_t* i
             g_free(trap);
             return false;
         }
+        injector->exit_wait_trap = trap;
         PRINT_DEBUG("Waiting for thread exit\n");
     }
     else

@@ -172,7 +172,7 @@ static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     return type;
 }
 
-event_response_t ebpfmon::sys_bpf_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ebpfmon::sys_bpf_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     bpf_cmd_t cmd = (bpf_cmd_t) drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t attr = drakvuf_get_function_argument(drakvuf, info, 2);
@@ -190,8 +190,6 @@ event_response_t ebpfmon::sys_bpf_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     fmt::print(this->m_output_format, "ebpfmon", drakvuf, info,
         arguments
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 ebpfmon::ebpfmon(drakvuf_t drakvuf, output_format_t output)

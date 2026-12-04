@@ -122,9 +122,9 @@ private:
     std::unique_ptr<libhook::SyscallHook> machine_power_off_hook;
 
     /* Callbacks */
-    event_response_t reboot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t machine_restart_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t machine_power_off_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void reboot_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void machine_restart_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void machine_power_off_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     const bool abort_on_power_off;
 

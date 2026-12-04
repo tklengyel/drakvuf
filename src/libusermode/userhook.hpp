@@ -116,7 +116,7 @@
 #include "utils.hpp"
 #include "printers/printers.hpp"
 
-typedef event_response_t (*callback_t)(drakvuf_t drakvuf, drakvuf_trap_info* info);
+typedef void (*callback_t)(drakvuf_t drakvuf, drakvuf_trap_info* info);
 
 enum target_hook_state
 {

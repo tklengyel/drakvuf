@@ -130,9 +130,9 @@ static void check_stack_marker(drakvuf_t drakvuf, drakvuf_trap_info_t* info, dll
     }
 }
 
-bool inject_copy_memory(userhook* plugin, drakvuf_t drakvuf,
+drakvuf_mutate_status_t inject_copy_memory(userhook* plugin, drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
-    event_response_t (*cb)(drakvuf_t, drakvuf_trap_info_t*),
+    void (*cb)(drakvuf_t, drakvuf_trap_info_t*),
     uint64_t* stack_marker,
     addr_t addr,
     addr_t* stack_pointer)
@@ -151,21 +151,38 @@ bool inject_copy_memory(userhook* plugin, drakvuf_t drakvuf,
     init_int_argument(&args[5], 0);
     init_struct_argument(&args[6], read_bytes);
 
-    if (!inject_function_call(drakvuf, info, &regs, args, 7, plugin->copy_virt_mem_va, stack_marker))
+    auto status = inject_function_call(drakvuf, info, &regs, args, 7, plugin->copy_virt_mem_va, stack_marker);
+    if (status != DRAKVUF_MUTATE_OK)
     {
         PRINT_DEBUG("[USERHOOK] [%8zu] [%d:%d:%#lx]  "
-            "Failed to inject MmCopyVirtualMemory\n"
+            "%s to inject MmCopyVirtualMemory\n"
             , info->event_uid
             , info->attached_proc_data.pid, info->attached_proc_data.tid, info->regs->rsp
+            , status == DRAKVUF_MUTATE_BUSY ? "Thread busy, not now" : "Failed"
         );
-        return false;
+        return status;
     }
     *stack_pointer = regs.rsp;
 
-    return true;
+    return DRAKVUF_MUTATE_OK;
 }
 
-event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
+/* The injected call for the target's page was refused: retry on a later call if the thread is busy, or fail */
+static void target_injection_refused(drakvuf_trap_info* info, hook_target_entry_t& target, drakvuf_mutate_status_t status)
+{
+    if (status == DRAKVUF_MUTATE_BUSY)
+    {
+        // Busy with another injection (it holds the thread): a later call
+        PRINT_DEBUG("[USERHOOK] Thread busy with another injection, retry %llx later\n",
+            (unsigned long long)target.target_addr);
+        return;
+    }
+    PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n",
+        (unsigned long long)info->regs->cr3, (unsigned long long)target.target_addr);
+    target.state = HOOK_FAILED;
+}
+
+void internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
 {
     auto proc_data = get_proc_data(drakvuf, info);
 
@@ -187,10 +204,10 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         PRINT_DEBUG("[USERHOOK] Premature stop\n");
         if (dll_meta->in_progress)
         {
-            drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &dll_meta->regs, true);
+            drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
             dll_meta->in_progress = false;
         }
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!dll_meta->in_progress)
@@ -209,7 +226,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         }
 
         addr_t stack_pointer;
-        if (inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), dll_meta->pf_current_addr, &stack_pointer))
+        if (inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), dll_meta->pf_current_addr, &stack_pointer) == DRAKVUF_MUTATE_OK)
         {
             PRINT_DEBUG("[USERHOOK] Export info not accessible, page fault %llx\n", (unsigned long long)dll_meta->pf_current_addr);
             dll_meta->pf_current_addr += VMI_PS_4KB;
@@ -220,7 +237,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         {
             PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n", (unsigned long long)info->regs->cr3, (unsigned long long)dll_meta->pf_current_addr);
         }
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // export info should be available, try hooking DLLs
@@ -235,7 +252,8 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
 
         addr_t exec_func = target.target_addr;
         addr_t stack_pointer;
-        if (inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), exec_func, &stack_pointer))
+        auto status = inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), exec_func, &stack_pointer);
+        if (status == DRAKVUF_MUTATE_OK)
         {
             PRINT_DEBUG("[USERHOOK] Target addr not accessible, page fault %llx\n", (unsigned long long)exec_func);
             target.state = HOOK_PAGEFAULT_RETRY;
@@ -243,20 +261,15 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
             plugin->increment_injection_in_progress_count(proc_data);
         }
         else
-        {
-            PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n",
-                (unsigned long long)info->regs->cr3, (unsigned long long)exec_func);
-            target.state = HOOK_FAILED;
-        }
-        return VMI_EVENT_RESPONSE_NONE;
+            target_injection_refused(info, target, status);
+        return;
     }
 
     PRINT_DEBUG("[USERHOOK] Done, flag DLL as hooked\n");
     if (dll_meta->in_progress)
     {
-        drakvuf_vmi_response_set_gpr_registers(drakvuf, info, &dll_meta->regs, true);
+        drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
         dll_meta->in_progress = false;
     }
     dll_meta->v.is_hooked = true;
-    return VMI_EVENT_RESPONSE_NONE;
 }

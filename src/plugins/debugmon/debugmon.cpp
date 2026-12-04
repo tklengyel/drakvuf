@@ -138,7 +138,7 @@ static const char* debug_type[] =
     [HVMOP_TRAP_sw_exc] = "software exception"
 };
 
-event_response_t debug_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void debug_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
 
     debugmon* s = (debugmon*)info->trap->data;
@@ -150,8 +150,6 @@ event_response_t debug_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         keyval("DebugType", fmt::Nval(info->debug->type)),
         keyval("DebugTypeStr", fmt::Qstr(debug_type[info->debug->type]))
     );
-
-    return 0;
 }
 
 /* ----------------------------------------------------- */

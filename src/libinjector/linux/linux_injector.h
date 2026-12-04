@@ -109,5 +109,5 @@
 #define LINUX_INJECTOR_H
 
 #include "linux_utils.h"
-event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 #endif

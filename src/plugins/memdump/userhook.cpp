@@ -128,18 +128,17 @@
 #include "memdump.h"
 #include "private.h"
 
-static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+static void usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
 
     if (target->pid != info->attached_proc_data.pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (target->target_name == "AssemblyNative::LoadImage")
         dotnet_assembly_native_load_image_cb(drakvuf, info, (memdump*)target->plugin);
 
     dump_from_stack(drakvuf, info, (memdump*)target->plugin);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void on_dll_discovered(drakvuf_t drakvuf, std::string const& dll_name, const dll_view_t* dll, void* extra)

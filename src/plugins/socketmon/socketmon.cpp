@@ -391,7 +391,7 @@ static void print_tcpe(drakvuf_t drakvuf, drakvuf_trap_info_t* info, socketmon* 
 }
 
 template<typename tcp_endpoint_struct, typename inetaf_struct, typename addr_info_struct>
-static event_response_t tcpe_old_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void tcpe_old_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     socketmon* s = (socketmon*)info->trap->data;
 
@@ -447,20 +447,19 @@ done:
     g_free(const_cast<char*>(owner_proc_data.name));
     g_free(rip);
     drakvuf_release_vmi(drakvuf);
-    return 0;
 }
 
-static event_response_t tcpe_x86_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void tcpe_x86_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return tcpe_old_cb<tcp_endpoint_x86, inetaf_x86, addr_info_x86>(drakvuf, info);
 }
 
-static event_response_t tcpe_win81_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void tcpe_win81_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return tcpe_old_cb<tcp_endpoint_win81_x64, inetaf_win81_x64, addr_info_x64>(drakvuf, info);
 }
 
-static event_response_t tcpe_win10_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void tcpe_win10_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return tcpe_old_cb<tcp_endpoint_win10_x64, inetaf_win10_x64, addr_info_x64>(drakvuf, info);
 }
@@ -513,7 +512,7 @@ static char* tcp_get_addr(vmi_instance_t vmi, addr_t rcx, uint16_t buildnumber, 
     return read_ip_string(vmi, ctx, ptr + offsets[REMOTE_ADDR_OFF1], &family);
 }
 
-static event_response_t tcp_tcb_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void tcp_tcb_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     socketmon* s = (socketmon*)info->trap->data;
     vmi_lock_guard vmi(drakvuf);
@@ -527,7 +526,6 @@ static event_response_t tcp_tcb_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     print_tcpe(drakvuf, info, s, info->attached_proc_data, family, local, lport, remote, rport);
 
     g_free(remote);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static proc_data_t* udp_get_process_data(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t udp_info)
@@ -613,7 +611,7 @@ static bool udp_get_remote_info(vmi_lock_guard vmi, const udp_offsets_t& off, ad
     return true;
 }
 
-static event_response_t udp_send_internal(drakvuf_t drakvuf, drakvuf_trap_info_t* info, socketmon* s, const udp_offsets_t& offsets)
+static void udp_send_internal(drakvuf_t drakvuf, drakvuf_trap_info_t* info, socketmon* s, const udp_offsets_t& offsets)
 {
     // Undocumented
     addr_t udp_info = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -631,7 +629,7 @@ static event_response_t udp_send_internal(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!udp_get_remote_info(vmi, offsets, udp_info, message, &family, &rip, &rport))
     {
         PRINT_DEBUG("[SOCKETMON] Failed to get remote ip info\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!udp_get_local_info(vmi, offsets, udp_info, family, &lip, &lport))
@@ -648,10 +646,9 @@ static event_response_t udp_send_internal(drakvuf_t drakvuf, drakvuf_trap_info_t
     }
     g_free(rip);
     g_free(lip);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t udp_send_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void udp_send_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     socketmon* s = (socketmon*)info->trap->data;
 
@@ -665,7 +662,6 @@ static event_response_t udp_send_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
         if (udp_offsets_x86.count(s->build.buildnumber))
             return udp_send_internal(drakvuf, info, s, udp_offsets_x86.at(s->build.buildnumber));
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /* ----------------------------------------------------- */
@@ -677,7 +673,7 @@ static void print_dns_info(drakvuf_t drakvuf, drakvuf_trap_info_t* info, socketm
     );
 }
 
-static event_response_t trap_DnsQuery_A_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQuery_A_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     socketmon* sm = (socketmon*)target->plugin;
@@ -688,11 +684,9 @@ static event_response_t trap_DnsQuery_A_cb(drakvuf_t drakvuf, drakvuf_trap_info_
 
     print_dns_info(drakvuf, info, sm, dns_name);
     g_free(dns_name);
-
-    return 0;
 }
 
-static event_response_t trap_DnsQuery_W_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQuery_W_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     socketmon* sm = (socketmon*)target->plugin;
@@ -719,13 +713,11 @@ static event_response_t trap_DnsQuery_W_cb(drakvuf_t drakvuf, drakvuf_trap_info_
         PRINT_DEBUG("[SOCKETMON] Error, getting unicode domain name string in %s()", __FUNCTION__);
     }
     vmi_free_unicode_str(domain_name_us);
-
-    return 0;
 }
 
 // Works on Windows 7
 template <typename dns_query_ex_w_string_t>
-static event_response_t trap_DnsQueryExW_impl(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQueryExW_impl(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     unicode_string_t* domain_name_us = nullptr;
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
@@ -748,7 +740,7 @@ static event_response_t trap_DnsQueryExW_impl(drakvuf_t drakvuf, drakvuf_trap_in
         if ( VMI_FAILURE == vmi_read(vmi, &ctx, struct_size, &function_specific_string, NULL) )
         {
             PRINT_DEBUG("[SOCKETMON] Error, getting unicode domain name string from 'strange string' in %s()", __FUNCTION__);
-            return 0;
+            return;
         }
 
         ctx.addr = function_specific_string.pBuffer;
@@ -765,22 +757,20 @@ static event_response_t trap_DnsQueryExW_impl(drakvuf_t drakvuf, drakvuf_trap_in
     }
 
     vmi_free_unicode_str(domain_name_us);
-
-    return 0;
 }
 
-static event_response_t trap_DnsQueryExW_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQueryExW_x64_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return trap_DnsQueryExW_impl<dns_query_ex_w_string_x64_t>(drakvuf, info);
 }
 
-static event_response_t trap_DnsQueryExW_x86_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQueryExW_x86_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     return trap_DnsQueryExW_impl<dns_query_ex_w_string_x86_t>(drakvuf, info);
 }
 
 // Works on Windows 7
-static event_response_t trap_DnsQueryExA_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQueryExA_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     socketmon* sm = (socketmon*)target->plugin;
@@ -791,12 +781,10 @@ static event_response_t trap_DnsQueryExA_cb(drakvuf_t drakvuf, drakvuf_trap_info
 
     print_dns_info(drakvuf, info, sm, dns_name);
     g_free(dns_name);
-
-    return 0;
 }
 
 // Works on Windows 8+
-static event_response_t trap_DnsQueryEx_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void trap_DnsQueryEx_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
     socketmon* sm = (socketmon*)target->plugin;
@@ -814,7 +802,7 @@ static event_response_t trap_DnsQueryEx_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     if (VMI_FAILURE == drakvuf_read_addr(drakvuf, info, &ctx, &query_name_addr))
     {
         PRINT_DEBUG("[SOCKETMON] Couldn't read query_name_addr in %s(...) trap. Unsupported.\n", info->trap->name);
-        return 0;
+        return;
     }
 
     ctx.addr = query_name_addr;
@@ -833,13 +821,11 @@ static event_response_t trap_DnsQueryEx_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     }
 
     vmi_free_unicode_str(domain_name_us);
-
-    return 0;
 }
 
 static void register_tcpip_trap( drakvuf_t drakvuf, json_object* tcpip_profile_json, const char* function_name,
     drakvuf_trap_t* trap,
-    event_response_t(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
+    void(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
 {
     if ( !json_get_symbol_rva(drakvuf, tcpip_profile_json, function_name, &trap->breakpoint.rva) ) throw -1;
 
@@ -850,12 +836,12 @@ static void register_tcpip_trap( drakvuf_t drakvuf, json_object* tcpip_profile_j
     if ( ! drakvuf_add_trap( drakvuf, trap ) ) throw -1;
 }
 
-static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+static void usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     hook_target_entry_t* target = (hook_target_entry_t*)info->trap->data;
 
     if (target->pid != info->attached_proc_data.pid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     socketmon* plugin = (socketmon*) target->plugin;
 
@@ -886,8 +872,6 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
 
         trap_DnsQueryExW_x86_cb(drakvuf, info);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void on_dll_discovered(drakvuf_t drakvuf, const std::string& dll_name, const dll_view_t* dll, void* extra)
@@ -969,7 +953,7 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
         throw -1;
     }
 
-    event_response_t(*tcpe_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) = tcp_tcb_cb;
+    void(*tcpe_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) = tcp_tcb_cb;
 
     if (pm == VMI_PM_IA32E)
     {

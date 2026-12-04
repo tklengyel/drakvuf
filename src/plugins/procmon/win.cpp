@@ -252,13 +252,13 @@ static void print_process_creation_result(
         g_free((gpointer)proc_data.name);
 }
 
-static event_response_t process_creation_return_hook(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void process_creation_return_hook(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto params = get_trap_params<process_creation_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t user_process_parameters_addr = params->user_process_parameters_addr;
     addr_t new_thread_handle_addr = params->new_thread_handle_addr;
@@ -293,16 +293,15 @@ static event_response_t process_creation_return_hook(drakvuf_t drakvuf, drakvuf_
 
     print_process_creation_result(plugin, drakvuf, info, status, new_process_handle, new_pid, new_thread_handle, new_tid, user_process_parameters_addr);
     plugin->destroy_trap(info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t process_create_ex_return_hook(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void process_create_ex_return_hook(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto params = get_trap_params<process_create_ex_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t process_handle_addr = params->process_handle_addr;
     reg_t status = info->regs->rax;
@@ -350,10 +349,9 @@ static event_response_t process_create_ex_return_hook(drakvuf_t drakvuf, drakvuf
         g_free((gpointer)proc_data.name);
 
     plugin->destroy_trap(info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t create_user_process_hook(
+static void create_user_process_hook(
     drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     addr_t process_handle_addr,
     addr_t thread_handle_addr,
@@ -366,17 +364,16 @@ static event_response_t create_user_process_hook(
             breakpoint_by_pid_searcher(true));
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<process_creation_result_t>(trap);
     params->set_result_call_params(info);
     params->new_process_handle_addr = process_handle_addr;
     params->new_thread_handle_addr = thread_handle_addr;
     params->user_process_parameters_addr = user_process_parameters_addr;
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t create_process_ex_hook(
+static void create_process_ex_hook(
     drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     addr_t process_handle_addr,
     uint32_t desired_access,
@@ -395,7 +392,7 @@ static event_response_t create_process_ex_hook(
             breakpoint_by_pid_searcher(true));
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<process_create_ex_result_t>(trap);
 
@@ -409,10 +406,9 @@ static event_response_t create_process_ex_hook(
     params->debug_port = debug_port;
     params->exception_port = exception_port;
     params->job_member_level = job_member_level;
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t terminate_process_hook(
+static void terminate_process_hook(
     drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     addr_t process_handle, addr_t exit_status)
 {
@@ -432,11 +428,9 @@ static event_response_t terminate_process_hook(
         keyval("ExitStatus", fmt::Xval(exit_status)),
         keyval("ExitStatusStr", fmt::Qstr(exit_status_str))
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void clean_process_address_space_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     // PEPROCESS Process
@@ -448,12 +442,10 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
     fmt::print(plugin->m_output_format, "procmon", drakvuf, info,
         keyval("ExitPid", fmt::Nval(exit_pid))
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 
-static event_response_t create_user_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void create_user_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // PHANDLE ProcessHandle
     addr_t process_handle_addr = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -463,7 +455,7 @@ static event_response_t create_user_process_hook_cb(drakvuf_t drakvuf, drakvuf_t
     return create_user_process_hook(drakvuf, info, process_handle_addr, thread_handle_addr, user_process_parameters_addr);
 }
 
-static event_response_t create_process_ex_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void create_process_ex_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // PHANDLE ProcessHandle
     addr_t process_handle_addr = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -478,7 +470,7 @@ static event_response_t create_process_ex_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     return create_process_ex_hook(drakvuf, info, process_handle_addr, desired_access, object_attributes_addr, parent_process, flags, section_handle, debug_port, exception_port, job_member_level);
 }
 
-static event_response_t terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     addr_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -487,13 +479,13 @@ static event_response_t terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     return terminate_process_hook(drakvuf, info, process_handle, exit_status);
 }
 
-static event_response_t open_process_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void open_process_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto params = get_trap_params<open_process_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -527,10 +519,9 @@ static event_response_t open_process_return_hook_cb(drakvuf_t drakvuf, drakvuf_t
 
     g_free(name);
     plugin->destroy_trap(info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t open_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void open_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto trap = plugin->register_trap<open_process_result_t>(
@@ -539,7 +530,7 @@ static event_response_t open_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             breakpoint_by_pid_searcher(true));
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<open_process_result_t>(trap);
 
@@ -570,16 +561,15 @@ static event_response_t open_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_inf
         params->client_id = info->attached_proc_data.pid;
 
     drakvuf_release_vmi(drakvuf);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t open_thread_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void open_thread_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto params = get_trap_params<open_thread_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -613,10 +603,9 @@ static event_response_t open_thread_return_hook_cb(drakvuf_t drakvuf, drakvuf_tr
     );
     g_free(name);
     plugin->destroy_trap(info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t open_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void open_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<win_procmon>(info);
     auto trap = plugin->register_trap<open_thread_result_t>(
@@ -625,7 +614,7 @@ static event_response_t open_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info
             breakpoint_by_pid_searcher(true));
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<open_thread_result_t>(trap);
 
@@ -660,10 +649,9 @@ static event_response_t open_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info
         params->client_id = info->attached_proc_data.pid;
 
     drakvuf_release_vmi(drakvuf);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     uint64_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -676,11 +664,9 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
         keyval("ProcessHandle", fmt::Xval(process_handle)),
         keyval("NewProtectWin32", fmt::Qstr(stringify_protection_attributes(new_protect)))
     );
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t adjust_privileges_token_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void adjust_privileges_token_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     std::vector<std::pair<std::string, fmt::Aarg>> privileges;
     struct TOKEN_PRIVILEGES* newstate = nullptr;
@@ -732,7 +718,6 @@ static event_response_t adjust_privileges_token_cb(drakvuf_t drakvuf, drakvuf_tr
 done:
     if (newstate)
         g_free(newstate);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void process_visitor(drakvuf_t drakvuf, addr_t process, void* visitor_ctx)

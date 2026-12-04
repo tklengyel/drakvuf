@@ -218,7 +218,7 @@ bool dump_memory_region(
 
     access_ptrs = (void**)g_malloc(num_pages * sizeof(void*));
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, ctx, num_pages, access_ptrs))
     {
         PRINT_DEBUG("[MEMDUMP] Failed mmap guest\n");
         goto done;
@@ -469,7 +469,7 @@ bool inspect_stack_ptr(drakvuf_t drakvuf, drakvuf_trap_info_t* info, memdump* pl
 
     PRINT_DEBUG("[MEMDUMP] Done stack walk\n");
 
-    return VMI_EVENT_RESPONSE_NONE;
+    return false;
 }
 
 bool is_kernel_addr(drakvuf_t drakvuf, addr_t addr)
@@ -499,7 +499,7 @@ bool dump_from_stack(drakvuf_t drakvuf, drakvuf_trap_info_t* info, memdump* plug
         if (!result)
         {
             PRINT_DEBUG("[MEMDUMP] Failed to get stack pointer\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return false;
         }
     }
     else
@@ -512,7 +512,7 @@ bool dump_from_stack(drakvuf_t drakvuf, drakvuf_trap_info_t* info, memdump* plug
     return inspect_stack_ptr(drakvuf, info, plugin, is_32bit, stack_ptr);
 }
 
-static event_response_t terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     uint64_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -520,16 +520,15 @@ static event_response_t terminate_process_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     if (process_handle != ~0ULL)
     {
         PRINT_DEBUG("[MEMDUMP] Terminate process handle not pointing to self, ignore %lx\n", process_handle);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto plugin = get_trap_plugin<memdump>(info);
 
     dump_from_stack(drakvuf, info, plugin);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t shellcode_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void shellcode_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     uint64_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -542,7 +541,7 @@ static event_response_t shellcode_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     if (!drakvuf_get_process_by_handle(drakvuf, info, handle, &process, &dtb))
     {
         PRINT_DEBUG("[MEMDUMP] Shellcode cb: Failed to get process by handle %lx\n", handle);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto plugin = get_trap_plugin<memdump>(info);
@@ -558,14 +557,14 @@ static event_response_t shellcode_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     if (VMI_SUCCESS != vmi_read_addr(vmi, &ctx, &base_address))
     {
         PRINT_DEBUG("[MEMDUMP] Shellcode cb: Failed to read base address in NtFreeVirtualMemory\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     mmvad_info_t mmvad;
     if (!drakvuf_find_mmvad(drakvuf, process, base_address, &mmvad))
     {
         PRINT_DEBUG("[MEMDUMP] Shellcode cb: failed to find MMVAD for memory passed to NtFreeVirtualMemory\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     page_info_t p_info = {};
@@ -586,10 +585,9 @@ static event_response_t shellcode_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
             }
         }
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     uint64_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -599,7 +597,7 @@ static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_t
     if (process_handle != ~0ULL)
     {
         PRINT_DEBUG("[MEMDUMP] Free process handle not pointing to self, ignore %lx\n", process_handle);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto plugin = get_trap_plugin<memdump>(info);
@@ -617,7 +615,7 @@ static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_t
     {
         PRINT_DEBUG("[MEMDUMP] Failed to read base address in NtFreeVirtualMemory\n");
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     mmvad_info_t mmvad;
@@ -626,7 +624,7 @@ static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_t
     {
         PRINT_DEBUG("[MEMDUMP] Failed to find MMVAD for memory passed to NtFreeVirtualMemory\n");
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     ctx.addr = mem_base_address;
@@ -637,7 +635,7 @@ static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_t
     {
         PRINT_DEBUG("[MEMDUMP] Failed to access memory to be used with NtFreeVirtualMemory %lx\n", ctx.addr);
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (magic_c[0] == 'M' && magic_c[1] == 'Z')
@@ -672,10 +670,9 @@ static event_response_t free_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_t
     }
 
     drakvuf_release_vmi(drakvuf);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // HANDLE ProcessHandle
     uint64_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -685,7 +682,7 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     if (process_handle != ~0ULL)
     {
         PRINT_DEBUG("[MEMDUMP] Protect process handle not pointing to self, ignore %lx\n", process_handle);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto plugin = get_trap_plugin<memdump>(info);
@@ -703,7 +700,7 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     {
         PRINT_DEBUG("[MEMDUMP] Failed to read base address in NtProtectVirtualMemory\n");
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     mmvad_info_t mmvad;
@@ -712,7 +709,7 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     {
         PRINT_DEBUG("[MEMDUMP] Failed to find MMVAD for memory passed to NtProtectVirtualMemory\n");
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     ctx.addr = mem_base_address;
@@ -723,7 +720,7 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     {
         PRINT_DEBUG("[MEMDUMP] Failed to access memory to be used with NtProtectVirtualMemory %lx\n", ctx.addr);
         drakvuf_release_vmi(drakvuf);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (magic_c[0] == 'M' && magic_c[1] == 'Z')
@@ -738,10 +735,9 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     }
 
     drakvuf_release_vmi(drakvuf);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t write_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void write_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // IN HANDLE ProcessHandle
     addr_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -757,7 +753,7 @@ static event_response_t write_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_
 
     // don't dump self-writes
     if (process_handle == ~0ULL)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto plugin = get_trap_plugin<memdump>(info);
 
@@ -799,10 +795,9 @@ static event_response_t write_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_
 
     g_free(target_name);
     drakvuf_release_vmi(drakvuf);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t create_remote_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void create_remote_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // Now check if NtCreateThreadEx syscall was invoked from CreateRemoteThread.
     // In such case the target process should differ from the caller.
@@ -813,14 +808,14 @@ static event_response_t create_remote_thread_hook_cb(drakvuf_t drakvuf, drakvuf_
     if (!drakvuf_get_pid_from_handle(drakvuf, info, target_process_handle, &target_process_pid))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to retrieve target process pid for handle %lx\n", target_process_handle);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (target_process_pid == info->proc_data.pid)
     {
         // NtCreateThreadEx has not been invoked from CreateRemoteThread
         // and so it's not suspicious enought to create dump.
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Retrieve target_process as start_routine points inside it's address space.
@@ -828,17 +823,15 @@ static event_response_t create_remote_thread_hook_cb(drakvuf_t drakvuf, drakvuf_
     if (!drakvuf_find_process(drakvuf, target_process_pid, nullptr, &target_process))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to retrieve target_process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     // IN PVOID StartRoutine
     addr_t start_routine = drakvuf_get_function_argument(drakvuf, info, 5);
     auto vmi = vmi_lock_guard(drakvuf);
     dump_if_points_to_executable_memory(drakvuf, info, vmi, target_process, start_routine, "CreateRemoteThread heuristic", nullptr);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t set_information_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void set_information_thread_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // This hook is intended to dump malware core from 32 bit packers that rely on Process Hollowing technique.
     // This technique uses NtSetContextThread, and SysWOW64 translates NtSetContextThread to NtSetInformationThread
@@ -857,7 +850,7 @@ static event_response_t set_information_thread_hook_cb(drakvuf_t drakvuf, drakvu
     addr_t thread_information_class = drakvuf_get_function_argument(drakvuf, info, 2);
     if (thread_information_class != ThreadWow64Context)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Get address of ethread structure from thread handle.
@@ -867,7 +860,7 @@ static event_response_t set_information_thread_hook_cb(drakvuf_t drakvuf, drakvu
     if (!drakvuf_obj_ref_by_handle(drakvuf, info, caller_eprocess, resumed_thread_handle, OBJ_MANAGER_THREAD_OBJECT, &resumed_ethread))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to retrieve resumed_ethread\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // We are only interested in suspicious actions when NtSetInformationThread has been invoked on remote thread.
@@ -876,17 +869,17 @@ static event_response_t set_information_thread_hook_cb(drakvuf_t drakvuf, drakvu
     if (VMI_SUCCESS != vmi_read_addr_va(vmi, resumed_ethread + plugin->kthread_process_rva, 0, &resumed_eprocess))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to retrieve resumed process\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     vmi_pid_t resumed_process_pid;
     if (!drakvuf_get_process_pid(drakvuf, resumed_eprocess, &resumed_process_pid))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to retrieve resumed process pid\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     if (resumed_process_pid == info->proc_data.pid)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // Now retrieve both Eip and Eax from Context structure. Eip is substituted in shellcode injection,
@@ -902,20 +895,18 @@ static event_response_t set_information_thread_hook_cb(drakvuf_t drakvuf, drakvu
     if (VMI_SUCCESS != vmi_read_32(vmi, &ctx, &wow_eax))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to read eax field from wow64_context\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     uint32_t wow_eip = 0;
     ctx.addr = wow64_context + plugin->wow64context_eip_rva;
     if (VMI_SUCCESS != vmi_read_32(vmi, &ctx, &wow_eip))
     {
         PRINT_DEBUG("[MEMDUMP] Failed to read eip field from wow64_context\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     dump_if_points_to_executable_memory(drakvuf, info, vmi, resumed_eprocess, wow_eax, "SetThreadContext heuristic", nullptr);
     dump_if_points_to_executable_memory(drakvuf, info, vmi, resumed_eprocess, wow_eip, "SetThreadContext heuristic", nullptr);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 bool dotnet_assembly_native_load_image_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info, memdump* plugin)

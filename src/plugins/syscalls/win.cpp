@@ -144,7 +144,7 @@ static bool enum_modules_cb(drakvuf_t dravkuf, const module_info_t* module_info,
     return true;
 }
 
-static event_response_t ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     //Loads a pointer to the plugin, which is responsible for the trap
     auto s = get_trap_plugin<win_syscalls>(info);
@@ -154,7 +154,7 @@ static event_response_t ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     //Verifies that the params we got above (preset by the previous trap) match the trap_information this cb got called with.
     if (!wr->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     char exit_status_buf[NTSTATUS_MAX_FORMAT_STR_SIZE] = {0};
     const char* exit_status_str = ntstatus_to_string(ntstatus_t(info->regs->rax));
@@ -169,8 +169,6 @@ static event_response_t ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     //Deletes this trap from the list of existing traps traps
     //Additionally removes the trap and frees the memory
     s->destroy_trap(info->trap);
-
-    return 0;
 }
 
 static std::vector<uint64_t> extract_args(drakvuf_t drakvuf, drakvuf_trap_info_t const* info, size_t reg_size, size_t nargs)
@@ -361,7 +359,7 @@ drakvuf_trap_t* init_syscall_return_bp(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         (drakvuf, info, trap);
 }
 
-static event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto s = get_trap_plugin<win_syscalls>(info);
     auto w = get_trap_params<wrapper_t>(info);
@@ -373,17 +371,17 @@ static event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     s->print_syscall(drakvuf, info, w->num, w->type, sc, std::move(args), mode, std::move(module), std::move(parent_module));
 
     if (s->disable_sysret || s->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t ret_addr = drakvuf_get_function_return_address(drakvuf, info);
     if (!ret_addr)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto trap = s->register_trap<wrapper_t>(info, ret_cb, init_syscall_return_bp);
     if (!trap)
     {
         PRINT_DEBUG("Failed to trap syscall return %hu\n", w->num);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
     trap->breakpoint.module = w->type;
 
@@ -413,8 +411,6 @@ static event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     wr->num = w->num;
     wr->type = w->type;
     wr->sc = w->sc;
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 bool win_syscalls::trap_syscall_table_entries(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t cr3, bool ntos, addr_t base, std::array<addr_t, 2> _sst, json_object* json)
@@ -703,12 +699,12 @@ char* win_syscalls::win_extract_string(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     return nullptr;
 }
 
-event_response_t win_syscalls::load_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_syscalls::load_driver_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t service_name_addr = drakvuf_get_function_argument(drakvuf, info, 1);
     unicode_string_t* service_name = drakvuf_read_unicode(drakvuf, info, service_name_addr);
     if (!service_name)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     PRINT_DEBUG("[SYSCALLS] Load driver: %s\n", service_name->contents);
 
@@ -726,17 +722,15 @@ event_response_t win_syscalls::load_driver_cb(drakvuf_t drakvuf, drakvuf_trap_in
         }
         g_free(service_name_casefold);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_syscalls::create_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_syscalls::create_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t user_process_parameters_addr = drakvuf_get_function_argument(drakvuf, info, 9);
     addr_t imagepath_addr = user_process_parameters_addr + this->image_path_name;
     unicode_string_t* image_path = drakvuf_read_unicode(drakvuf, info, imagepath_addr);
     if (!image_path)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     PRINT_DEBUG("[SYSCALLS] Create process: %s\n", image_path->contents);
 
@@ -754,21 +748,17 @@ event_response_t win_syscalls::create_process_cb(drakvuf_t drakvuf, drakvuf_trap
         }
         g_free(image_path_casefold);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_syscalls::create_process_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_syscalls::create_process_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     this->wait_process_creation_hook = {};
 
     if (setup_win32k_syscalls(drakvuf))
         this->load_driver_hook = {};
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t win_syscalls::delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void win_syscalls::delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
 
@@ -776,7 +766,6 @@ event_response_t win_syscalls::delete_process_cb(drakvuf_t drakvuf, drakvuf_trap
     {
         this->procs.erase(pid);
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void win_syscalls::print_syscall(

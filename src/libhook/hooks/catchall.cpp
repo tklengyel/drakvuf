@@ -112,10 +112,10 @@ CatchAllHook::~CatchAllHook()
     {
         PRINT_DEBUG("[LIBHOOK] destroying CatchAll hook...\n");
         // read in libhook.hpp why this happens
-        this->trap_->cb = [](drakvuf_t, drakvuf_trap_info_t*) -> event_response_t
+        this->trap_->cb = [](drakvuf_t, drakvuf_trap_info_t*) -> void
         {
             PRINT_DEBUG("[LIBHOOK] drakvuf called deleted hook, replaced by nullstub\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         };
         drakvuf_remove_trap(this->drakvuf_, this->trap_, [](drakvuf_trap_t* trap)
         {

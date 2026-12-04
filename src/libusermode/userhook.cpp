@@ -269,10 +269,11 @@ static dll_t* get_pending_dll(drakvuf_t drakvuf, drakvuf_trap_info* info, userho
 static bool is_already_hooked(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, const mmvad_info_t* mmvad)
 {
     proc_data_t proc_data = get_proc_data(drakvuf, info);
+    // Any entry: an entry left pending by another thread (e.g. the injector's) must not hide a hooked one
     if (auto it = plugin->loaded_dlls.find(proc_data.pid); it != plugin->loaded_dlls.end())
         for (auto const& dll_meta : it->second)
-            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12)
-                return dll_meta.v.is_hooked;
+            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12 && dll_meta.v.is_hooked)
+                return true;
     return false;
 }
 
@@ -476,18 +477,40 @@ void trap_loaded_dll_targets(drakvuf_t drakvuf, dll_t* dll_meta, addr_t process_
     }
 }
 
-static event_response_t perform_hooking(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
+/* another entry of the process has this DLL hooked already */
+static bool is_hooked_elsewhere(userhook* plugin, vmi_pid_t pid, const dll_t* dll_meta)
 {
-    if (!plugin->is_target_process(drakvuf, get_proc_data(drakvuf, info)))
-        return VMI_EVENT_RESPONSE_NONE;
+    if (auto it = plugin->loaded_dlls.find(pid); it != plugin->loaded_dlls.end())
+        for (auto const& other : it->second)
+            if (&other != dll_meta && other.v.is_hooked && other.v.real_dll_base == dll_meta->v.real_dll_base)
+                return true;
+    return false;
+}
+
+static void perform_hooking(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
+{
+    auto proc_data = get_proc_data(drakvuf, info);
+    if (!plugin->is_target_process(drakvuf, proc_data))
+        return;
+
+    // This thread's entry waited (its page faults were refused, e.g. while the thread belonged to an injection) and
+    // another thread hooked the DLL meanwhile: nothing left to do, and no second hook
+    if (!dll_meta->v.is_hooked && !dll_meta->in_progress && is_hooked_elsewhere(plugin, proc_data.pid, dll_meta))
+    {
+        // The thread's page fault, if one was requested, is over. In injection mode such an entry has no call
+        // outstanding, and the count there is global: it must not take away another thread's
+        if (!plugin->injection_mode)
+            plugin->decrement_injection_in_progress_count(proc_data);
+        dll_meta->v.is_hooked = true;
+        return;
+    }
 
     bool was_hooked = dll_meta->v.is_hooked;
 
-    event_response_t ret;
     if (plugin->injection_mode)
-        ret = internal_perform_hooking_injection(drakvuf, info, plugin, dll_meta);
+        internal_perform_hooking_injection(drakvuf, info, plugin, dll_meta);
     else
-        ret = internal_perform_hooking_pf(drakvuf, info, plugin, dll_meta);
+        internal_perform_hooking_pf(drakvuf, info, plugin, dll_meta);
 
     if (!was_hooked && dll_meta->v.is_hooked)
     {
@@ -503,8 +526,6 @@ static event_response_t perform_hooking(drakvuf_t drakvuf, drakvuf_trap_info* in
             reg.post_cb(drakvuf, (const dll_view_t*)dll_meta, targets, reg.extra);
         }
     }
-
-    return ret;
 }
 
 static std::optional<mmvad_info_t> get_module_mmvad(drakvuf_t drakvuf, addr_t eprocess, addr_t dll_base)
@@ -519,7 +540,7 @@ static std::optional<mmvad_info_t> get_module_mmvad(drakvuf_t drakvuf, addr_t ep
     return {};
 }
 
-static event_response_t hook_dll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t dll_base, userhook* plugin)
+static void hook_dll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t dll_base, userhook* plugin)
 {
     auto proc_data = get_proc_data(drakvuf, info);
 
@@ -532,7 +553,8 @@ static event_response_t hook_dll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, a
             dll_meta = create_dll_meta(drakvuf, info, plugin, &*mmvad);
     }
 
-    return dll_meta ? perform_hooking(drakvuf, info, plugin, dll_meta) : VMI_EVENT_RESPONSE_NONE;
+    if (dll_meta)
+        perform_hooking(drakvuf, info, plugin, dll_meta);
 }
 
 namespace
@@ -614,7 +636,14 @@ static void try_hook_ntdll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, userhoo
             return;
         }
 
-        if (auto dll_meta = create_dll_meta(drakvuf, info, plugin, mmvad); dll_meta)
+        // A retry in the same thread (its page fault was refused, e.g. the thread belongs to an injection) continues
+        // the pending entry instead of adding another one
+        dll_t* dll_meta = get_pending_dll(drakvuf, info, plugin);
+        if (dll_meta && dll_meta->v.real_dll_base != mmvad->starting_vpn << 12)
+            dll_meta = nullptr;
+        if (!dll_meta)
+            dll_meta = create_dll_meta(drakvuf, info, plugin, mmvad);
+        if (dll_meta)
         {
             perform_hooking(drakvuf, info, plugin, dll_meta);
             ctx->is_hooked = dll_meta->v.is_hooked;
@@ -626,23 +655,21 @@ static void try_hook_ntdll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, userhoo
  * This is used in order to observe when SysWOW64 process is loading a new DLL.
  * If the DLL is interesting, we perform further investigation and try to equip user mode hooks.
  */
-static event_response_t protect_virtual_memory_hook_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void protect_virtual_memory_hook_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
     auto params = get_trap_params<protect_virtual_memory_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
-    auto ret = hook_dll(drakvuf, info, params->base_address, plugin);
+    hook_dll(drakvuf, info, params->base_address, plugin);
 
     if (!plugin->is_injection_in_progress(drakvuf, info))
         plugin->destroy_trap(info->trap);
-
-    return ret;
 }
 
-static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
     auto dll_meta = get_pending_dll(drakvuf, info, plugin);
@@ -652,7 +679,7 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     try_hook_ntdll(drakvuf, info, plugin);
 
     if (plugin->is_injection_in_progress(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // IN HANDLE ProcessHandle
     uint64_t process_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -660,14 +687,14 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
     addr_t base_address_ptr = drakvuf_get_function_argument(drakvuf, info, 2);
 
     if (process_handle != ~0ULL)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t base_address;
     if (VMI_SUCCESS != read_addr(drakvuf, info, base_address_ptr, &base_address))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     /* We have to finish handling NtProtectVirtualMemory on return to avoid
      * possible injection collision with "try_hook_ntdll" function
@@ -682,47 +709,43 @@ static event_response_t protect_virtual_memory_hook_cb(drakvuf_t drakvuf, drakvu
             breakpoint_by_pid_searcher(),
             "NtProtectVirtualMemory ret");
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<protect_virtual_memory_result_t>(trap);
     if (!params)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     params->set_result_call_params(info);
 
     params->base_address = base_address;
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  * This is used in order to observe when 64 bit process is loading a new DLL.
  * If the DLL is interesting, we perform further investigation and try to equip user mode hooks.
  */
-static event_response_t map_view_of_section_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void map_view_of_section_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
     auto params = get_trap_params<map_view_of_section_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t base_address;
     if (VMI_SUCCESS != read_addr(drakvuf, info, params->base_address_ptr, &base_address))
     {
         plugin->destroy_trap(info->trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
-    auto ret = hook_dll(drakvuf, info, base_address, plugin);
+    hook_dll(drakvuf, info, base_address, plugin);
 
     if (!plugin->is_injection_in_progress(drakvuf, info))
         plugin->destroy_trap(info->trap);
-
-    return ret;
 }
 
-static event_response_t map_view_of_section_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void map_view_of_section_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
     auto dll_meta = get_pending_dll(drakvuf, info, plugin);
@@ -732,10 +755,10 @@ static event_response_t map_view_of_section_hook_cb(drakvuf_t drakvuf, drakvuf_t
     try_hook_ntdll(drakvuf, info, plugin);
 
     if (plugin->is_injection_in_progress(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // IN HANDLE SectionHandle
     addr_t section_handle = drakvuf_get_function_argument(drakvuf, info, 1);
@@ -750,25 +773,23 @@ static event_response_t map_view_of_section_hook_cb(drakvuf_t drakvuf, drakvuf_t
             breakpoint_by_pid_searcher(),
             "NtMapViewOfSection ret");
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<map_view_of_section_result_t>(trap);
     if (!params)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     params->set_result_call_params(info);
 
     params->section_handle = section_handle;
     params->process_handle = process_handle;
     params->base_address_ptr = base_address_ptr;
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  * Observe process exit and remove all user mode hooks
  */
-static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void clean_process_address_space_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
 
@@ -776,12 +797,12 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
 
     vmi_pid_t exit_pid;
     if (!drakvuf_get_process_pid(drakvuf, cleaned_process_base, &exit_pid))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto vec_it = plugin->loaded_dlls.find(exit_pid);
 
     if (vec_it == plugin->loaded_dlls.end())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     for (auto& it : vec_it->second)
     {
@@ -797,21 +818,20 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
     }
 
     plugin->loaded_dlls.erase(vec_it);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
     auto params = get_trap_params<copy_on_write_result_t>(info);
 
     if (!params->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(info->trap);
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
@@ -822,13 +842,13 @@ static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     if (vmi_pagetable_lookup(vmi, info->regs->cr3, params->vaddr, &pa) != VMI_SUCCESS)
     {
         PRINT_DEBUG("[USERHOOK] failed to get pa\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (params->old_cow_pa == pa)
     {
         PRINT_DEBUG("[USERHOOK] PA after CoW remained the same, wtf? Nothing to do here...\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto proc_data = get_proc_data(drakvuf, info);
@@ -847,16 +867,14 @@ static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va);
         }
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t copy_on_write_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void copy_on_write_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<userhook>(info);
 
     if (plugin->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     addr_t vaddr = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t pte = drakvuf_get_function_argument(drakvuf, info, 2);
@@ -870,7 +888,7 @@ static event_response_t copy_on_write_handler(drakvuf_t drakvuf, drakvuf_trap_in
         if (vmi_pagetable_lookup(vmi, info->regs->cr3, vaddr, &pa) != VMI_SUCCESS)
         {
             PRINT_DEBUG("[USERHOOK] failed to get pa");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -902,7 +920,7 @@ static event_response_t copy_on_write_handler(drakvuf_t drakvuf, drakvuf_trap_in
                 copy_on_write_ret_cb,
                 breakpoint_by_pid_searcher());
         if (!trap)
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         auto params = get_trap_params<copy_on_write_result_t>(trap);
 
@@ -913,8 +931,6 @@ static event_response_t copy_on_write_handler(drakvuf_t drakvuf, drakvuf_trap_in
         params->old_cow_pa = pa;
         params->hooks = hooks;
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 

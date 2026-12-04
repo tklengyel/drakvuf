@@ -117,9 +117,9 @@ struct hidevm_config
 class hidevm: public pluginex
 {
 public:
-    event_response_t NtClose_cb(drakvuf_t, drakvuf_trap_info*);
-    event_response_t ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info*);
-    event_response_t NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info*);
+    void NtClose_cb(drakvuf_t, drakvuf_trap_info*);
+    void ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info*);
+    void NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info*);
 
     drakvuf_t drakvuf;
     const output_format_t format;

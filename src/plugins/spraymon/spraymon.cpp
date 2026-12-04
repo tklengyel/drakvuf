@@ -167,14 +167,14 @@ static void process_visitor(drakvuf_t drakvuf, addr_t process, void* ctx)
     eprocess_list->push_back(process);
 }
 
-event_response_t spraymon::hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void spraymon::hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t w32new = drakvuf_get_function_argument(drakvuf, info, 2);
 
     if (w32new != 0)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     vmi_pid_t pid;
@@ -186,13 +186,13 @@ event_response_t spraymon::hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_tr
     if (!drakvuf_get_process_pid(drakvuf, process, &pid))
     {
         PRINT_DEBUG("[SPRAYMON] Failed to get process PID");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!get_counters(drakvuf, process, pid, &gdi_max_count, &usr_max_count))
     {
         PRINT_DEBUG("[SPRAYMON] (fail) Process name -> %s\n", process_name);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     log(drakvuf, gdi_max_count, usr_max_count, process_name, pid);
@@ -201,7 +201,6 @@ event_response_t spraymon::hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_tr
         process_name, gdi_max_count, usr_max_count);
 
     g_free(const_cast<char*>(process_name));
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 spraymon::spraymon(drakvuf_t drakvuf, const spraymon_config* config,

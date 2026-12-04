@@ -122,6 +122,6 @@ static const char* offset_names[__OFFSET_MAX][2] =
     [LDR_DATA_TABLE_ENTRY_DLLBASE] = {"_LDR_DATA_TABLE_ENTRY", "DllBase"},
 };
 
-event_response_t write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #endif

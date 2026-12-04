@@ -140,6 +140,44 @@ static void clear_interrupt()
     close_handler(0); // clear
 }
 
+/* The plugins run during write-file and the injection: stop them before exiting on a failure there */
+static int stop_plugins_and_exit(const bool* plugin_list, int exit_code)
+{
+    PRINT_DEBUG("Stopping plugins after a failed injection\n");
+    drakvuf->stop_plugins(plugin_list);
+    return exit_code;
+}
+
+/*
+ * The injector ends its loop with SIGINT when it is done. With plugins running during the injection, any
+ * other value means something else (e.g. a libdrakvuf error) stopped the loop: report it as a failed
+ * injection instead of clearing it later.
+ */
+static injector_status_t check_injection_loop_end(injector_status_t ret)
+{
+    if (ret != INJECTOR_SUCCEEDED || is_interrupted)
+        return ret;
+    int injection_irq = drakvuf->is_interrupted();
+    if (!injection_irq || injection_irq == SIGINT)
+        return ret;
+    fprintf(stderr, "Injection loop was interrupted (%d)\n", injection_irq);
+    return INJECTOR_FAILED;
+}
+
+/* --exit-injection-thread: a timeout only means the helper thread did not exit in time, the analysis goes on */
+static void exit_injection_thread_if_requested(bool requested, vmi_pid_t injection_pid, uint32_t injection_thread,
+    int injection_timeout)
+{
+    if (!requested)
+        return;
+    drakvuf->exit_thread(injection_pid, injection_thread, injection_timeout);
+    if (is_interrupted == SIGDRAKVUFTIMEOUT)
+    {
+        fprintf(stderr, "Warning: exiting the injection thread timed out\n");
+        clear_interrupt();
+    }
+}
+
 static inline bool disable_plugin(char* _optarg, bool* plugin_list)
 {
     for (int i=0; i<__DRAKVUF_PLUGIN_LIST_MAX; i++)
@@ -451,7 +489,11 @@ int main(int argc, char** argv)
     bool fast_singlestep = false;
     addr_t kpgd = 0;
     auto terminated_processes = std::make_shared<std::unordered_map<vmi_pid_t, bool>>();
-    plugins_options options = { .terminated_processes = terminated_processes };
+    plugins_options options =
+    {
+        .procdump_on_finish = std::make_shared<vmi_pid_t>(0),
+        .terminated_processes = terminated_processes,
+    };
     bool disabled_all = false; // Used to disable all plugin once
     std::vector<const char*> args;
     bool terminate = false;
@@ -1159,6 +1201,13 @@ int main(int argc, char** argv)
 
     drakvuf->set_lazy_disarm(lazy_disarm_hits);
 
+    // The plugins start before the files are written and the sample is injected, so that they see the sample
+    // from its first instruction. The injector owns its hijacked thread meanwhile (an exclusive injection):
+    // plugins observe it, but cannot change its registers or inject into it.
+    PRINT_DEBUG("Starting plugins\n");
+    if (drakvuf->start_plugins(plugin_list, &options) < 0)
+        return drakvuf_exit_code_t::FAIL;
+
     for (const auto&[src, dst] : write_files)
     {
         PRINT_DEBUG("Writing file ('%s' -> '%s') into running VM\n", src.c_str(), dst.c_str());
@@ -1169,14 +1218,14 @@ int main(int argc, char** argv)
                 break;
             case INJECTOR_TIMEOUTED:
                 fprintf(stderr, "Writefile timeout exceeds! (%s)!\n", src.c_str());
-                return drakvuf_exit_code_t::WRITE_FILE_TIMEOUT;
+                return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::WRITE_FILE_TIMEOUT);
             default:
                 fprintf(stderr, "Failed to copy file (%s) into VM!\n", src.c_str());
-                return drakvuf_exit_code_t::WRITE_FILE_ERROR;
+                return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::WRITE_FILE_ERROR);
         }
 
         if (is_interrupted)
-            return drakvuf_exit_code_t::SUCCESS;
+            return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::SUCCESS);
         clear_interrupt();
     }
 
@@ -1199,37 +1248,32 @@ int main(int argc, char** argv)
                 shellexec_verb,
                 &injected_pid
             );
+        ret = check_injection_loop_end(ret);
         switch (ret)
         {
             case INJECTOR_FAILED_WITH_ERROR_CODE:
-                return drakvuf_exit_code_t::INJECTION_UNSUCCESSFUL;
+                return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::INJECTION_UNSUCCESSFUL);
             case INJECTOR_FAILED:
-                return drakvuf_exit_code_t::INJECTION_ERROR;
+                return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::INJECTION_ERROR);
             case INJECTOR_SUCCEEDED:
                 break;
             case INJECTOR_TIMEOUTED:
-                return drakvuf_exit_code_t::INJECTION_TIMEOUT;
+                return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::INJECTION_TIMEOUT);
         }
 
-        if (exit_injection_thread)
-            drakvuf->exit_thread(injection_pid, injection_thread);
+        exit_injection_thread_if_requested(exit_injection_thread, injection_pid, injection_thread, injection_timeout);
 
         if (is_interrupted)
-            return drakvuf_exit_code_t::SUCCESS;
+            return stop_plugins_and_exit(plugin_list, drakvuf_exit_code_t::SUCCESS);
         clear_interrupt();
     }
     if (procdump_on_finish)
-        options.procdump_on_finish = injected_pid;
+        *options.procdump_on_finish = injected_pid;
 
     PRINT_DEBUG("Enabling context based interception.\n");
 
     if (context_based_interception)
         drakvuf->toggle_context_interception(context_processes);
-
-    PRINT_DEBUG("Starting plugins\n");
-
-    if (drakvuf->start_plugins(plugin_list, &options) < 0)
-        return drakvuf_exit_code_t::FAIL;
 
     PRINT_DEBUG("Beginning DRAKVUF main loop\n");
 

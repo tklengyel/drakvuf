@@ -144,7 +144,30 @@ static bool setup_int3_trap(injector_t injector, drakvuf_trap_info_t* info, addr
     return drakvuf_add_trap(injector->drakvuf, &injector->bp);
 }
 
-static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+/*
+ * Own the hijacked thread for the whole injection (drakvuf_insert_exclusive_injection): other subscribers keep
+ * observing it, but cannot change its registers or inject into it; with the active callback check enabled
+ * (--enable-active-callback-check) their breakpoint callbacks are not run in it at all. Removed when inject()
+ * returns, whatever the outcome.
+ */
+static bool injector_register_thread(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    if (injector->injection_registered || !info->proc_data.tid)
+        return true;
+    // Another injection is in progress in the thread, or a plugin's chain holds it: the caller waits for a later hit
+    if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
+    {
+        PRINT_DEBUG("Thread %u is busy (another injection or a plugin's chain), waiting for a later hit\n",
+            info->proc_data.tid);
+        return false;
+    }
+    injector->injection_registered = true;
+    injector->injection_reg_pid = info->proc_data.pid;
+    injector->injection_reg_tid = info->proc_data.tid;
+    return true;
+}
+
+static void mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     (void)drakvuf;
     injector_t injector = info->trap->data;
@@ -154,14 +177,21 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     {
         PRINT_DEBUG("MemX received but PID:TID (%u:%u) doesn't match target process (%u:%u)\n",
             info->proc_data.pid, info->proc_data.tid, injector->target_pid, injector->target_tid);
-        return 0;
+        return;
     }
 
     PRINT_DEBUG("MemX at 0x%lx\n", info->regs->rip);
 
     /* We might have already hijacked a thread on another vCPU */
     if (injector->hijacked)
-        return 0;
+        return;
+
+    /*
+     * The first injected call starts here on 32-bit guests: own the thread from now on (see injector_int3_cb), or
+     * wait for a later access while another injection or a plugin's chain holds it
+     */
+    if (!injector_register_thread(drakvuf, injector, info))
+        return;
 
     free_memtraps(injector);
 
@@ -169,11 +199,11 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     {
         fprintf(stderr, "Failed to trap return location of injected function call @ 0x%lx!\n",
             info->regs->rip);
-        return 0;
+        return;
     }
 
     if (!injector_set_hijacked(injector, info))
-        return 0;
+        return;
 
     event_response_t event;
     switch (injector->method)
@@ -212,10 +242,10 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
         base_injector->step+=1;
 
     base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, base_injector, event);
+    handle_gprs_registers(drakvuf, info, event);
 }
 
-static event_response_t wait_for_crash_of_target_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wait_for_crash_of_target_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
 
@@ -227,11 +257,9 @@ static event_response_t wait_for_crash_of_target_process(drakvuf_t drakvuf, drak
 
         drakvuf_interrupt(drakvuf, SIGDRAKVUFCRASH);
     }
-
-    return 0;
 }
 
-static event_response_t setup_usermode_trap_x64(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void setup_usermode_trap_x64(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /**
      * For 64-bit Windows we use the trapframe approach, where we read
@@ -259,14 +287,14 @@ static event_response_t setup_usermode_trap_x64(drakvuf_t drakvuf, drakvuf_trap_
          * wait for another CR3 change.
          */
         PRINT_DEBUG("Early syscall CR3 change, trapframe not yet valid, waiting for another one.\n");
-        return 0;
+        return;
     }
 
     addr_t thread = drakvuf_get_current_thread(drakvuf, info);
     if (!thread)
     {
         PRINT_DEBUG("Failed to find current thread\n");
-        return 0;
+        return;
     }
 
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -311,10 +339,9 @@ static event_response_t setup_usermode_trap_x64(drakvuf_t drakvuf, drakvuf_trap_
 
 done:
     drakvuf_release_vmi(drakvuf);
-    return 0;
 }
 
-static event_response_t setup_usermode_trap_x86(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void setup_usermode_trap_x86(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /**
      * For 32-bit Windows we use memory traps on user space.
@@ -363,10 +390,9 @@ static event_response_t setup_usermode_trap_x86(drakvuf_t drakvuf, drakvuf_trap_
     drakvuf_resume(drakvuf);
 
     drakvuf_release_vmi(drakvuf);
-    return 0;
 }
 
-static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
 
@@ -374,10 +400,10 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
         info->regs->cr3, info->proc_data.pid, info->proc_data.ppid, info->proc_data.tid);
 
     if (info->proc_data.pid != injector->target_pid)
-        return 0;
+        return;
 
     if (injector->target_tid && injector->target_tid != (uint32_t)info->proc_data.tid)
-        return 0;
+        return;
     /*
      * At this point the process is still in kernel mode, so
      * we need to trap when it enters into user mode.
@@ -386,13 +412,9 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
      * reliable.
      */
     if (!injector->is32bit)
-    {
-        return setup_usermode_trap_x64(drakvuf, info);
-    }
+        setup_usermode_trap_x64(drakvuf, info);
     else
-    {
-        return setup_usermode_trap_x86(drakvuf, info);
-    }
+        setup_usermode_trap_x86(drakvuf, info);
 }
 
 bool check_int3_trap(injector_t injector, drakvuf_trap_info_t* info)
@@ -432,16 +454,23 @@ bool check_int3_trap(injector_t injector, drakvuf_trap_info_t* info)
     return true;
 }
 
-event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
     base_injector_t base_injector = &injector->base_injector;
 
     if (!check_int3_trap(injector, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
+
+    /*
+     * Own the thread before hijacking it. Another injection (a plugin's injected call) or a plugin's chain holds it
+     * right now: do not hijack it in the middle of that, wait for a later hit.
+     */
+    if (!injector_register_thread(drakvuf, injector, info))
+        return;
 
     if (!injector_set_hijacked(injector, info))
-        return 0;
+        return;
 
     event_response_t event;
     switch (injector->method)
@@ -492,14 +521,13 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     }
 
     if (!injector->hijacked)
-        return 0;
+        return;
 
     if (!base_injector->step_override)
         base_injector->step+=1;
 
     base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, base_injector, event);
-
+    handle_gprs_registers(drakvuf, info, event);
 }
 
 static bool is_interrupted(drakvuf_t drakvuf, void* data __attribute__((unused)))
@@ -543,6 +571,15 @@ static bool inject(drakvuf_t drakvuf, injector_t injector)
 
     if (SIGDRAKVUFTIMEOUT == drakvuf_is_interrupted(drakvuf))
         injector->rc = INJECTOR_TIMEOUTED;
+
+    if (injector->injection_registered)
+    {
+        drakvuf_trap_info_t reg_info = { 0 };
+        reg_info.proc_data.pid = injector->injection_reg_pid;
+        reg_info.proc_data.tid = injector->injection_reg_tid;
+        drakvuf_remove_exclusive_injection(drakvuf, &reg_info, injector);
+        injector->injection_registered = false;
+    }
 
     free_memtraps(injector);
 
@@ -740,7 +777,6 @@ injector_t initialize_injector(
     injector->error_code.string = "<UNKNOWN>";
     injector->base_injector.step = STEP1;
     injector->base_injector.step_override = false;
-    injector->base_injector.set_gprs_only = true;
     return injector;
 
 error:
@@ -929,5 +965,7 @@ void injector_exitthread_on_win(drakvuf_t drakvuf,
     inject(drakvuf, injector);
     PRINT_DEBUG("Finished with termination. Ret: %i.\n", injector->rc);
 
+    // e.g. after a timeout: the trap must not outlive the injector
+    remove_exit_wait_trap(injector);
     free_injector(injector);
 }

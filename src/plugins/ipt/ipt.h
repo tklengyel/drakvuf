@@ -157,8 +157,8 @@ public:
     ipt(drakvuf_t drakvuf, const ipt_config& config, output_format_t output);
     ~ipt();
 
-    event_response_t cr3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-    event_response_t catchall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void cr3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void catchall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 private:
     int num_vcpus_ = 0;

@@ -105,6 +105,6 @@
 #ifndef DEBUGMON_PRIVATE_H
 #define DEBUGMON_PRIVATE_H
 
-event_response_t debug_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void debug_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #endif

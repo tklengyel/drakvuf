@@ -184,6 +184,14 @@ struct linux_injector
     // int3 trap
     drakvuf_trap_t* bp;
 
+    // The target thread is registered in drakvuf's injection table (drakvuf_insert_exclusive_injection) from the
+    // first injected step until inject() returns
+    bool injection_registered;
+    vmi_pid_t injection_reg_pid;
+    uint32_t injection_reg_tid;
+    // the syscall entry trap that waits for the target thread is still set
+    bool wait_trap_active;
+
     // execve
     bool fork;
     bool execve;

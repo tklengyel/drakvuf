@@ -360,7 +360,7 @@ private:
     }
 };
 
-event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon, ExecMethodParams>(info);
     auto plugin = get_trap_plugin<wmimon, ExecMethodParams>(info);
@@ -368,11 +368,11 @@ event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_
     {
         PRINT_DEBUG("[WMIMon] ExecMethodReturn invalid trap params\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!data->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(drakvuf, info->trap);
 
@@ -388,7 +388,7 @@ event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_
     if (!object)
     {
         PRINT_DEBUG("[WMIMon] ExecMethodReturn failed to receive a name of object!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     ctx.addr = data->m_method;
@@ -397,7 +397,7 @@ event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_
     {
         PRINT_DEBUG("[WMIMon] ExecMethodReturn failed to receive a name of method!\n");
         vmi_free_unicode_str(object);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     wmi_lock.unlock();
@@ -409,10 +409,9 @@ event_response_t ExecMethod_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_
 
     vmi_free_unicode_str(object);
     vmi_free_unicode_str(method);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon>(info);
     auto plugin = get_trap_plugin<wmimon>(info);
@@ -420,7 +419,7 @@ event_response_t ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info
     {
         PRINT_DEBUG("[WMIMon] ExecMethod invalid trap params!\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto trap = plugin->register_trap<ExecMethodParams>(
@@ -429,24 +428,22 @@ event_response_t ExecMethod_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info
             breakpoint_by_dtb_searcher());
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<wmimon, ExecMethodParams>(trap);
     if (!params)
     {
         plugin->destroy_trap(drakvuf, trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     params->set_result_call_params(info);
     params->m_object = drakvuf_get_function_argument(drakvuf, info, 2);
     params->m_method = drakvuf_get_function_argument(drakvuf, info, 3);
     params->m_vtable = drakvuf_get_function_argument(drakvuf, info, 6);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon, ExecMethodParams>(info);
     auto plugin = get_trap_plugin<wmimon, ExecMethodParams>(info);
@@ -454,11 +451,11 @@ event_response_t GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         PRINT_DEBUG("[WMIMon] GetObjectReturn invalid trap params\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!data->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(drakvuf, info->trap);
 
@@ -476,7 +473,7 @@ event_response_t GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!object)
     {
         PRINT_DEBUG("[WMIMon] ExecQueryReturn failed to receive a name of object!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     fmt::print(plugin->m_output_format, "wmimon", drakvuf, info,
@@ -484,10 +481,9 @@ event_response_t GetObject_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     );
 
     vmi_free_unicode_str(object);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon>(info);
     auto plugin = get_trap_plugin<wmimon>(info);
@@ -495,7 +491,7 @@ event_response_t GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     {
         PRINT_DEBUG("[WMIMon] GetObject invalid trap params!\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto trap = plugin->register_trap<ExecMethodParams>(
@@ -504,23 +500,21 @@ event_response_t GetObject_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             breakpoint_by_dtb_searcher());
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<wmimon, ExecMethodParams>(trap);
     if (!params)
     {
         plugin->destroy_trap(drakvuf, trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     params->set_result_call_params(info);
     params->m_object = drakvuf_get_function_argument(drakvuf, info, 2);
     params->m_vtable = drakvuf_get_function_argument(drakvuf, info, 5);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon, ExecQueryParams>(info);
     auto plugin = get_trap_plugin<wmimon, ExecQueryParams>(info);
@@ -528,11 +522,11 @@ event_response_t ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         PRINT_DEBUG("[WMIMon] ExecQueryReturn invalid trap params\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!data->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(drakvuf, info->trap);
 
@@ -550,7 +544,7 @@ event_response_t ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     if (!command)
     {
         PRINT_DEBUG("[WMIMon] ExecQueryReturn failed to receive command!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     fmt::print(plugin->m_output_format, "wmimon", drakvuf, info,
@@ -558,10 +552,9 @@ event_response_t ExecQuery_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     );
 
     vmi_free_unicode_str(command);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon>(info);
     auto plugin = get_trap_plugin<wmimon>(info);
@@ -569,7 +562,7 @@ event_response_t ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     {
         PRINT_DEBUG("[WMIMon] ExecQuery invalid trap params!\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto trap = plugin->register_trap<ExecQueryParams>(
@@ -578,23 +571,21 @@ event_response_t ExecQuery_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             breakpoint_by_dtb_searcher());
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<wmimon, ExecQueryParams>(trap);
     if (!params)
     {
         plugin->destroy_trap(drakvuf, trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     params->set_result_call_params(info);
     params->m_command = drakvuf_get_function_argument(drakvuf, info, 3);
     params->m_vtable = drakvuf_get_function_argument(drakvuf, info, 6);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon, ConnectServerParams>(info);
     auto plugin = get_trap_plugin<wmimon, ConnectServerParams>(info);
@@ -602,11 +593,11 @@ event_response_t ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_in
     {
         PRINT_DEBUG("[WMIMon] ConnectServerReturn invalid trap params\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!data->verify_result_call_params(drakvuf, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(drakvuf, info->trap);
 
@@ -624,7 +615,7 @@ event_response_t ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_in
     if (!resource)
     {
         PRINT_DEBUG("[WMIMon] ConnectServerReturn failed to receive resource!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     fmt::print(plugin->m_output_format, "wmimon", drakvuf, info,
@@ -646,11 +637,9 @@ event_response_t ConnectServer_return_handler(drakvuf_t drakvuf, drakvuf_trap_in
     {
         PRINT_DEBUG("[WMIMon] Failed to read a vtable of IWbemServices\n");
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon>(info);
     auto plugin = get_trap_plugin<wmimon>(info);
@@ -658,7 +647,7 @@ event_response_t ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     {
         PRINT_DEBUG("[WMIMon] ConnectServer invalid trap params!\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto trap = plugin->register_trap<ConnectServerParams>(
@@ -667,13 +656,13 @@ event_response_t ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* i
             breakpoint_by_dtb_searcher());
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<wmimon, ConnectServerParams>(trap);
     if (!params)
     {
         plugin->destroy_trap(drakvuf, trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     params->set_result_call_params(info);
@@ -681,10 +670,9 @@ event_response_t ConnectServer_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     params->m_vtable = drakvuf_get_function_argument(drakvuf, info, 9);
 
     plugin->destroy_trap(drakvuf, info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto data = get_trap_params<wmimon, CoCreateInstanse>(info);
     auto plugin = get_trap_plugin<wmimon, CoCreateInstanse>(info);
@@ -692,11 +680,11 @@ event_response_t CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap
     {
         PRINT_DEBUG("[WMIMon] CoCreateInstanse_return invalid trap params!\n");
         drakvuf_remove_trap(drakvuf, info->trap, nullptr);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     if (!data->verify_result_call_params(drakvuf, info) || FAILED(info->regs->rax))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     plugin->destroy_trap(drakvuf, info->trap);
 
@@ -710,17 +698,15 @@ event_response_t CoCreateInstanse_return_handler(drakvuf_t drakvuf, drakvuf_trap
     {
         PRINT_DEBUG("[WMIMon] Failed to read a vtable of IWbemLocator\n");
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = get_trap_plugin<wmimon>(info);
     if (!plugin)
     {
         PRINT_DEBUG("[WMIMon] CoCreateInstanse invalid trap params!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     access_context_t ctx =
@@ -736,33 +722,33 @@ event_response_t CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
         if (VMI_SUCCESS != vmi_read(lock, &ctx, sizeof(guid), &guid, nullptr))
         {
             PRINT_DEBUG("[WMIMon] CoCreateInstanse. Failed to read CLSID\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         if (uuid_compare(guid, CLSID_WbemLocator))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         ctx.addr = drakvuf_get_function_argument(drakvuf, info, 4);
         if (VMI_SUCCESS != vmi_read(lock, &ctx, sizeof(guid), &guid, nullptr))
         {
             PRINT_DEBUG("[WMIMon] CreateInstanse. Failed to read IID\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         if (uuid_compare(guid, IID_IWbemLocator))
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
     }
 
     auto trap = plugin->register_trap<CoCreateInstanse>(info, CoCreateInstanse_return_handler, breakpoint_by_dtb_searcher());
 
     if (!trap)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     auto params = get_trap_params<wmimon, CoCreateInstanse>(trap);
     if (!params)
     {
         plugin->destroy_trap(drakvuf, trap);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     params->set_result_call_params(info);
@@ -771,7 +757,6 @@ event_response_t CoCreateInstanse_handler(drakvuf_t drakvuf, drakvuf_trap_info_t
     params->m_vtable = drakvuf_get_function_argument(drakvuf, info, 5);
 
     plugin->destroy_trap(drakvuf, info->trap);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 wmimon::wmimon(drakvuf_t drakvuf, const wmimon_config* c, output_format_t output)

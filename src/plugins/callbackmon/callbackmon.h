@@ -123,7 +123,7 @@ public:
 
     void report(drakvuf_t drakvuf, const char* list_name, addr_t addr, const char* action);
 
-    event_response_t load_unload_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    void load_unload_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     const callbackmon_config config;
     const output_format_t format;

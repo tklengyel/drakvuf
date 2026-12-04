@@ -104,6 +104,7 @@
 
 #include <glib.h>
 #include <inttypes.h>
+#include <unistd.h>
 #include <cassert>
 #include <sstream>
 #include <string>
@@ -118,7 +119,8 @@
 #include "filedelete.h"
 #include "private.h"
 
-using namespace filedelete;
+namespace filedelete_ns
+{
 using std::ostringstream;
 using std::string;
 
@@ -314,7 +316,8 @@ static void save_file_metadata(filedelete* f,
     file_extraction_reason_t reason,
     size_t file_size,
     uint64_t fo_flags,
-    uint32_t ntstatus = 0)
+    uint32_t ntstatus = 0,
+    bool complete = true)
 {
     char* file = NULL;
     if ( asprintf(&file, "%s/file.%06d.metadata", f->dump_folder, sequence_number) < 0 )
@@ -344,7 +347,7 @@ static void save_file_metadata(filedelete* f,
 
     if (!ntstatus)
     {
-        json_object_object_add(jobj, "FullReadSuccess", json_object_new_boolean(TRUE));
+        json_object_object_add(jobj, "FullReadSuccess", json_object_new_boolean(complete));
     }
     else
     {
@@ -361,6 +364,100 @@ static void save_file_metadata(filedelete* f,
         file_size, fo_flags, sequence_number);
 }
 
+/*
+ * The file's size (FileSize of the FSRTL_ADVANCED_FCB_HEADER that FsContext points to): the section holds whole pages,
+ * so without it a dump ends at the page boundary. 0 if unknown.
+ */
+static uint64_t get_file_size(filedelete* f, vmi_instance_t vmi, addr_t file, access_context_t* ctx)
+{
+    if (!f->fcb_filesize_known)
+        return 0;
+
+    addr_t fscontext = 0;
+    ctx->addr = file + f->fsctx_offset;
+    if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &fscontext) || !fscontext)
+        return 0;
+
+    uint64_t size = 0;
+    ctx->addr = fscontext + f->fcb_filesize_offset;
+    if (VMI_FAILURE == vmi_read_64(vmi, ctx, &size))
+        return 0;
+    return size;
+}
+
+/* The dump of one control area as it is written */
+struct ca_dump_t
+{
+    FILE* fp;
+    uint64_t file_size;     // of the file, 0 if unknown
+    size_t extent;          // end of the last page written
+    uint64_t pages_read;    // pages written below file_size
+};
+
+/* Whether the segment of the control area points back to it and its size matches its PTEs */
+static bool control_area_valid(filedelete* f, vmi_instance_t vmi, access_context_t* ctx, addr_t control_area)
+{
+    addr_t segment = 0;
+    addr_t test = 0;
+    uint32_t test2 = 0;
+
+    ctx->addr = control_area + f->offsets[CONTROL_AREA_SEGMENT];
+    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &segment) )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_CONTROLAREA];
+    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_SIZEOFSEGMENT];
+    if ( VMI_FAILURE == vmi_read_64(vmi, ctx, &test) )
+        return false;
+
+    ctx->addr = segment + f->offsets[SEGMENT_TOTALNUMBEROFPTES];
+    if ( VMI_FAILURE == vmi_read_32(vmi, ctx, &test2) )
+        return false;
+
+    return test == (static_cast<addr_t>(test2) * 4096);
+}
+
+/*
+ * Whether a prototype PTE holds its page in memory: valid, or not valid but in transition (Prototype 0,
+ * Transition 1): the page is on the standby or modified list, e.g. written data not yet on the disk.
+ */
+static bool pte_holds_page(addr_t pte)
+{
+    return ENTRY_PRESENT(1, pte) || ((pte & MMPTE_TRANSITION) && !(pte & MMPTE_PROTOTYPE));
+}
+
+/* Write the pages of a subsection (ptes PTEs from base) that are in memory at offset of the dump */
+static void dump_subsection(filedelete* f, vmi_instance_t vmi, access_context_t* ctx, addr_t base, uint32_t ptes,
+    addr_t offset, ca_dump_t* dump)
+{
+    for (addr_t ptecount = 0; ptecount < ptes; ptecount++)
+    {
+        addr_t fileoffset = offset + ptecount * 0x1000;
+
+        addr_t pte = 0;
+        ctx->addr = base + f->mmpte_size * ptecount;
+        if ( VMI_FAILURE == vmi_read(vmi, ctx, f->mmpte_size, &pte, NULL) )
+            break;
+
+        if ( !pte_holds_page(pte) )
+            continue;
+
+        uint8_t page[4096];
+        if ( VMI_FAILURE == vmi_read_pa(vmi, VMI_BIT_MASK(12, 48) & pte, 4096, &page, NULL) )
+            continue;
+
+        if ( fseek(dump->fp, fileoffset, SEEK_SET) || !fwrite(page, 4096, 1, dump->fp) )
+            continue;
+
+        dump->extent = MAX(dump->extent, fileoffset + 4096);
+        if (!dump->file_size || fileoffset < dump->file_size)
+            dump->pages_read++;
+    }
+}
+
 static void extract_ca_file(filedelete* f,
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
@@ -369,32 +466,15 @@ static void extract_ca_file(filedelete* f,
     access_context_t* ctx,
     const char* filename,
     uint64_t fo_flags,
-    file_extraction_reason_t reason)
+    file_extraction_reason_t reason,
+    bool data_section,
+    uint64_t file_size)
 {
     addr_t subsection = control_area + f->control_area_size;
-    addr_t segment = 0;
-    addr_t test = 0;
-    uint32_t test2 = 0;
-    size_t filesize = 0;
+    addr_t data_offset = 0;
+    unsigned int subsections = 0;
 
-    /* Check whether subsection points back to the control area */
-    ctx->addr = control_area + f->offsets[CONTROL_AREA_SEGMENT];
-    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &segment) )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_CONTROLAREA];
-    if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_SIZEOFSEGMENT];
-    if ( VMI_FAILURE == vmi_read_64(vmi, ctx, &test) )
-        return;
-
-    ctx->addr = segment + f->offsets[SEGMENT_TOTALNUMBEROFPTES];
-    if ( VMI_FAILURE == vmi_read_32(vmi, ctx, &test2) )
-        return;
-
-    if ( test != (static_cast<addr_t>(test2) * 4096) )
+    if ( !control_area_valid(f, vmi, ctx, control_area) )
         return;
 
     const int curr_sequence_number = ++f->sequence_number;
@@ -403,14 +483,15 @@ static void extract_ca_file(filedelete* f,
     if ( asprintf(&file, "%s/file.%06d.mm", f->dump_folder, curr_sequence_number) < 0 )
         return;
 
-    FILE* fp = fopen(file, "w");
+    ca_dump_t dump = { .fp = fopen(file, "w"), .file_size = file_size, .extent = 0, .pages_read = 0 };
     free(file);
-    if (!fp)
+    if (!dump.fp)
         return;
 
     while (subsection)
     {
         /* Check whether subsection points back to the control area */
+        addr_t test = 0;
         ctx->addr = subsection + f->offsets[SUBSECTION_CONTROLAREA];
         if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &test) || test != control_area )
             break;
@@ -434,42 +515,36 @@ static void extract_ca_file(filedelete* f,
         /*
          * The offset into the file is stored implicitely
          * based on the PTE's location within the Subsection.
+         *
+         * The subsections of a data section follow one another through the file: one starts where the previous one
+         * ends. Their StartingSector is not in 512-byte sectors (Windows 10: the second subsection of a data section
+         * has 256 for 1 MiB), so it is not used for them.
          */
-        addr_t subsection_offset = static_cast<addr_t>(start) * 0x200;
-        addr_t ptecount;
-        for (ptecount=0; ptecount < ptes; ptecount++)
-        {
-            addr_t pteoffset = base + f->mmpte_size * ptecount;
-            addr_t fileoffset = subsection_offset + ptecount * 0x1000;
+        dump_subsection(f, vmi, ctx, base, ptes, data_section ? data_offset : static_cast<addr_t>(start) * 0x200, &dump);
+        data_offset += static_cast<addr_t>(ptes) * 0x1000;
 
-            addr_t pte = 0;
-            ctx->addr = pteoffset;
-            if ( VMI_FAILURE == vmi_read(vmi, ctx, f->mmpte_size, &pte, NULL) )
-                break;
-
-            if ( ENTRY_PRESENT(1, pte) )
-            {
-                uint8_t page[4096];
-
-                if ( VMI_FAILURE == vmi_read_pa(vmi, VMI_BIT_MASK(12, 48) & pte, 4096, &page, NULL) )
-                    continue;
-
-                if ( !fseek ( fp, fileoffset, SEEK_SET ) )
-                {
-                    if ( fwrite(page, 4096, 1, fp) )
-                        filesize = MAX(filesize, fileoffset + 4096);
-                }
-            }
-        }
-
+        // A data section larger than one subsection (1 MiB on Windows 10) continues in the next ones
         ctx->addr = subsection + f->offsets[SUBSECTION_NEXTSUBSECTION];
-        if ( !vmi_read_addr(vmi, ctx, &subsection) )
+        if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &subsection) || ++subsections >= MAX_SUBSECTIONS )
             break;
     }
 
-    fclose(fp);
+    /*
+     * Pages are whole: cut the dump to the file's size. Pages not resident in the section are holes of zeros, so the
+     * dump is complete only if every page up to the size was read.
+     */
+    bool complete = true;
+    if (file_size)
+    {
+        if (dump.extent > file_size && !ftruncate(fileno(dump.fp), file_size))
+            dump.extent = file_size;
+        complete = dump.pages_read >= (file_size + 4095) / 4096;
+    }
 
-    save_file_metadata(f, drakvuf, info, curr_sequence_number, control_area, filename, reason, filesize, fo_flags);
+    fclose(dump.fp);
+
+    save_file_metadata(f, drakvuf, info, curr_sequence_number, control_area, filename, reason, dump.extent, fo_flags, 0,
+        complete);
 }
 
 static void extract_file(filedelete* f,
@@ -487,6 +562,8 @@ static void extract_file(filedelete* f,
     addr_t sharedcachemap = 0;
     addr_t imagesection = 0;
 
+    uint64_t file_size = get_file_size(f, vmi, file_pa, ctx);
+
     ctx->addr = file_pa + f->offsets[FILE_OBJECT_SECTIONOBJECTPOINTER];
     if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &sop) )
         return;
@@ -496,7 +573,7 @@ static void extract_file(filedelete* f,
         return;
 
     if ( datasection )
-        extract_ca_file(f, drakvuf, info, vmi, datasection, ctx, filename, fo_flags, reason);
+        extract_ca_file(f, drakvuf, info, vmi, datasection, ctx, filename, fo_flags, reason, true, file_size);
 
     ctx->addr = sop + f->offsets[SECTIONOBJECTPOINTER_SHAREDCACHEMAP];
     if ( VMI_FAILURE == vmi_read_addr(vmi, ctx, &sharedcachemap) )
@@ -509,7 +586,7 @@ static void extract_file(filedelete* f,
         return;
 
     if ( imagesection != datasection )
-        extract_ca_file(f, drakvuf, info, vmi, imagesection, ctx, filename, fo_flags, reason);
+        extract_ca_file(f, drakvuf, info, vmi, imagesection, ctx, filename, fo_flags, reason, false, 0);
 }
 
 /*
@@ -567,32 +644,50 @@ static bool save_file_chunk(filedelete* f, int file_sequence_number, void* buffe
     return success;
 }
 
+/*
+ * The registers of an injected step (prepared in injector->regs) are set: the step runs and its return is awaited at
+ * this stack pointer. False if the step was not prepared or its registers could not change in this event.
+ */
+static bool step_started(drakvuf_t drakvuf, drakvuf_trap_info_t* info, wrapper_t* injector, bool prepared)
+{
+    if (!prepared || drakvuf_set_registers(drakvuf, info, &injector->regs) != DRAKVUF_MUTATE_OK)
+        return false;
+    injector->target_rsp = injector->regs.rsp;
+    return true;
+}
+
 // TODO Replace `is_success` with `injector->finish_status`
-static event_response_t finish_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, bool is_success)
+static void finish_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, bool is_success)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
     filedelete* f = injector->f;
     auto thread = std::make_pair(info->attached_proc_data.pid, info->attached_proc_data.tid);
 
-    auto filename = f->files[ {info->attached_proc_data.pid, injector->handle}].first;
-    auto reason = f->files[ {info->attached_proc_data.pid, injector->handle}].second;
-
     if (!is_success)
-        grab_file_by_handle(f, drakvuf, vmi, info, injector->handle, reason);
+        grab_file_by_handle(f, drakvuf, vmi, info, injector->handle, injector->reason);
 
-    f->closing_handles[thread] = true;
+    /*
+     * The injection is over: the registers of the interrupted NtClose are set back (free_resources) and it runs on
+     * without a second callback (the injection returns to its first instruction, which is single-stepped). In this
+     * event close_cb of the NtClose trap may still run, with the registers of the event: it ignores the thread.
+     */
+    f->files.erase({info->attached_proc_data.pid, injector->handle});
+    f->closing_handles.erase(thread);
+    f->finished_event[thread] = info->event_uid;
 
-    free_resources(drakvuf, info);
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    free_resources(drakvuf, info); // sets the registers
+    return;
 }
 
-event_response_t memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
     filedelete* f = injector->f;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     ACCESS_CONTEXT(ctx,
@@ -612,8 +707,8 @@ event_response_t memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         injector->file_offset += injector->bytes_to_read;
         if (injector->file_offset >= injector->file_size)
         {
-            auto filename = f->files[ {info->attached_proc_data.pid, injector->handle}].first;
-            auto reason = f->files[ {info->attached_proc_data.pid, injector->handle}].second;
+            auto filename = std::string(injector->filename);
+            auto reason = injector->reason;
             save_file_metadata(f, drakvuf, info, curr_sequence_number, 0, filename.c_str(), reason, injector->file_offset, injector->fo_flags);
 
             injector->finish_status = true;
@@ -622,70 +717,70 @@ event_response_t memcpy_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     else
     {
         PRINT_DEBUG("[FILEDELETE2] [RtlCopyMemory] Error. Stop processing (PID %d, TID %d, FileName '%s', status 0x%lx).\n",
-            info->attached_proc_data.pid, info->attached_proc_data.tid, f->files[ {info->attached_proc_data.pid, injector->handle}].first.c_str(), info->regs->rax);
+            info->attached_proc_data.pid, info->attached_proc_data.tid, std::string(injector->filename).c_str(), info->regs->rax);
     }
 
-    if (inject_unmapview(drakvuf, info, vmi, injector))
+    if (step_started(drakvuf, info, injector, inject_unmapview(drakvuf, info, vmi, injector)))
     {
-        injector->target_rsp = info->regs->rsp;
-        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+        return;
     }
 
     return finish_readfile(drakvuf, info, vmi, injector->finish_status);
 }
 
-event_response_t close_handle_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void close_handle_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
     return finish_readfile(drakvuf, info, vmi, injector->finish_status);
 }
 
-event_response_t unmapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void unmapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
     if (injector->file_offset < injector->file_size)
     {
-        if (inject_mapview(drakvuf, info, vmi, injector))
+        if (step_started(drakvuf, info, injector, inject_mapview(drakvuf, info, vmi, injector)))
         {
-            injector->target_rsp = info->regs->rsp;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return;
         }
     }
 
-    if (inject_close_handle(drakvuf, info, vmi, injector))
+    if (step_started(drakvuf, info, injector, inject_close_handle(drakvuf, info, vmi, injector)))
     {
-        injector->target_rsp = info->regs->rsp;
-        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+        return;
     }
 
     return finish_readfile(drakvuf, info, vmi, injector->finish_status);
 }
 
-event_response_t mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
     if (info->regs->rax)
     {
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
         ostringstream msg;
         msg << "ZwMapViewOfSection failed with status 0x" << std::hex << info->regs->rax;
         print_extraction_failure(injector->f, drakvuf, info, filename,
@@ -713,22 +808,21 @@ event_response_t mapview_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             goto err;
         }
 
-        addr_t pool = find_pool(injector->f->pools);
+        // The injection keeps its pool for all the chunks of the file
+        addr_t pool = injector->pool ?: find_pool(injector->f->pools);
         if (!pool)
         {
-            if (inject_allocate_pool(drakvuf, info, vmi, injector))
+            if (step_started(drakvuf, info, injector, inject_allocate_pool(drakvuf, info, vmi, injector)))
             {
-                injector->target_rsp = info->regs->rsp;
-                return VMI_EVENT_RESPONSE_SET_REGISTERS;
+                return;
             }
         }
         else
         {
             injector->pool = pool;
-            if (inject_memcpy(drakvuf, info, vmi, injector))
+            if (step_started(drakvuf, info, injector, inject_memcpy(drakvuf, info, vmi, injector)))
             {
-                injector->target_rsp = info->regs->rsp;
-                return VMI_EVENT_RESPONSE_SET_REGISTERS;
+                return;
             }
         }
     }
@@ -740,19 +834,20 @@ err:
     return finish_readfile(drakvuf, info, vmi, false);
 }
 
-event_response_t injected_createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void injected_createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
     if (info->regs->rax)
     {
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
         ostringstream msg;
         msg << "ZwCreateSection failed with status 0x" << std::hex << info->regs->rax;
         print_extraction_failure(injector->f, drakvuf, info, filename,
@@ -772,10 +867,9 @@ event_response_t injected_createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_
             goto err;
         }
 
-        if (inject_mapview(drakvuf, info, vmi, injector))
+        if (step_started(drakvuf, info, injector, inject_mapview(drakvuf, info, vmi, injector)))
         {
-            injector->target_rsp = info->regs->rsp;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return;
         }
     }
 
@@ -786,25 +880,26 @@ err:
     return finish_readfile(drakvuf, info, vmi, false);
 }
 
-event_response_t exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
     if (info->regs->rax)
     {
-        injector->f->pools[info->regs->rax] = true;
+        injector->f->pools[info->regs->rax] = false; // in use by this injection until free_resources
 
+        // The view is mapped: copy the chunk
         injector->pool = info->regs->rax;
-        if (inject_unmapview(drakvuf, info, vmi, injector))
+        if (step_started(drakvuf, info, injector, inject_memcpy(drakvuf, info, vmi, injector)))
         {
-            injector->target_rsp = info->regs->rsp;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return;
         }
         else
         {
@@ -813,7 +908,7 @@ event_response_t exallocatepool_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     }
     else
     {
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
         print_extraction_failure(injector->f, drakvuf, info, filename,
             "ExAllocatePoolWithTag failed to allocate pool");
     }
@@ -825,19 +920,20 @@ err:
     return finish_readfile(drakvuf, info, vmi, false);
 }
 
-event_response_t queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
     if (info->regs->rax)
     {
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
         ostringstream msg;
         msg << "ZwQueryVolumeInformationFile failed with status 0x" << std::hex << info->regs->rax;
 
@@ -862,7 +958,7 @@ event_response_t queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
 
         if (7 != dev_info.device_type) // FILE_DEVICE_DISK
         {
-            auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+            auto filename = std::string(injector->filename);
             ostringstream msg;
             msg << "ZwQueryVolumeInformationFile stop processing device type " << dev_info.device_type;
 
@@ -871,10 +967,9 @@ event_response_t queryvolumeinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
         }
 
         injector->readfile.bytes_read = 0UL;
-        if (inject_queryinfo(drakvuf, info, vmi, injector))
+        if (step_started(drakvuf, info, injector, inject_queryinfo(drakvuf, info, vmi, injector)))
         {
-            injector->target_rsp = info->regs->rsp;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return;
         }
     }
 
@@ -886,19 +981,20 @@ handled:
     return finish_readfile(drakvuf, info, vmi, false);
 }
 
-event_response_t queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     wrapper_t* injector = (wrapper_t*)info->trap->data;
+    injector->regs = *info->regs;
 
     if (!drakvuf_check_return_context(drakvuf, info, injector->target_pid, injector->target_tid, injector->target_rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     injector->target_rsp = 0;
 
     auto vmi = vmi_lock_guard(drakvuf);
 
     if (info->regs->rax)
     {
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
         ostringstream msg;
         msg << "ZwQueryInformationFile failed with status 0x" << std::hex << info->regs->rax;
 
@@ -923,7 +1019,7 @@ event_response_t queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
         if (0 == dev_info.end_of_file)
         {
-            auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+            auto filename = std::string(injector->filename);
             print_extraction_failure(injector->f, drakvuf, info, filename, "Zero size file");
             goto handled;
         }
@@ -931,12 +1027,11 @@ event_response_t queryinfo_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         injector->readfile.bytes_read = 0UL;
         injector->file_size = dev_info.end_of_file;
 
-        auto filename = injector->f->files[ {info->attached_proc_data.pid, injector->handle}].first;
+        auto filename = std::string(injector->filename);
 
-        if (inject_createsection(drakvuf, info, vmi, injector))
+        if (step_started(drakvuf, info, injector, inject_createsection(drakvuf, info, vmi, injector)))
         {
-            injector->target_rsp = info->regs->rsp;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return;
         }
     }
 
@@ -958,9 +1053,9 @@ typedef enum
 /*
  * Drakvuf must be locked/unlocked in the caller
  */
-static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, handle_t handle, const char* filename, event_response_t* response)
+static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi, handle_t handle, const char* filename,
+    file_extraction_reason_t reason)
 {
-    *response = VMI_EVENT_RESPONSE_NONE;
     filedelete* f = (filedelete*)info->trap->data;
     uint64_t fo_flags = 0;
 
@@ -971,35 +1066,12 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         return START_READFILE_ERROR;
     }
 
-    /*
-     * Check if process/thread is being processed. If so skip it. Add it into
-     * regestry otherwise.
-     */
-    auto thread = std::make_pair(info->attached_proc_data.pid, info->attached_proc_data.tid);
-    auto thread_it = f->closing_handles.find(thread);
-    auto map_end = f->closing_handles.end();
-    if (map_end != thread_it)
-    {
-        bool handled = thread_it->second;
-        if (handled)
-        {
-            f->files.erase({info->attached_proc_data.pid, handle});
-            f->closing_handles.erase(thread);
-        }
-
+    // do not start dumping new file
+    if (f->is_stopping())
         return START_READFILE_SUCCEED;
-    }
-    else
-    {
-        // do not start dumping new file
-        if (f->is_stopping())
-            return START_READFILE_SUCCEED;
 
-        if (!get_file_object_flags(drakvuf, info, vmi, f, handle, &fo_flags))
-            return START_READFILE_ERROR;
-
-        f->closing_handles[thread] = false;
-    }
+    if (!get_file_object_flags(drakvuf, info, vmi, f, handle, &fo_flags))
+        return START_READFILE_ERROR;
 
     /*
      * Real function body.
@@ -1029,6 +1101,8 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     injector->f = f;
     injector->bp->name = info->trap->name;
     injector->handle = handle;
+    injector->filename = g_strdup(filename);
+    injector->reason = reason;
     injector->fo_flags = fo_flags;
     injector->is32bit = drakvuf_process_is32bit(drakvuf, info);
     injector->curr_sequence_number = -1;
@@ -1038,36 +1112,42 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     injector->finish_status = false;
 
     memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
+    injector->regs = *info->regs;
 
-    if (inject_queryvolumeinfo(drakvuf, info, vmi, injector))
+    auto thread = std::make_pair(info->attached_proc_data.pid, info->attached_proc_data.tid);
+    f->closing_handles[thread] = false;
+    if (step_started(drakvuf, info, injector, inject_queryvolumeinfo(drakvuf, info, vmi, injector)))
     {
-        injector->target_rsp = info->regs->rsp;
-        *response = VMI_EVENT_RESPONSE_SET_REGISTERS;
+        f->injections.insert(injector);
         return START_READFILE_SUCCEED;
     }
 
-    memcpy(info->regs, &injector->saved_regs, sizeof(x86_registers_t));
+    f->closing_handles.erase(thread);
+    drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
+    g_free(injector->filename);
+    g_free(injector->buffer);
+    g_free(injector);
     return START_READFILE_ERROR;
 }
 
-static event_response_t createfile_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void createfile_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
     {
         PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->attached_proc_data.pid, info->attached_proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto w = (struct createfile_ret_info*)info->trap->data;
 
     if (!drakvuf_check_return_context(drakvuf, info, w->pid, w->tid, w->rsp))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // Return if NtCreateFile/NtOpenFile failed
     if (info->regs->rax)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     uint32_t handle = 0;
     ACCESS_CONTEXT(ctx,
@@ -1091,7 +1171,7 @@ static event_response_t createfile_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     delete w;
     drakvuf_remove_trap(drakvuf, info->trap, (drakvuf_trap_free_t)g_free);
 
-    return VMI_EVENT_RESPONSE_NONE;
+    return;
 }
 
 static void createfile_cb_impl(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t handle)
@@ -1131,7 +1211,7 @@ static void createfile_cb_impl(drakvuf_t drakvuf, drakvuf_trap_info_t* info, add
     }
 }
 
-static event_response_t openfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void openfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t create_options = drakvuf_get_function_argument(drakvuf, info, 6);
@@ -1139,10 +1219,10 @@ static event_response_t openfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
     if (create_options & FILE_DELETE_ON_CLOSE)
         createfile_cb_impl(drakvuf, info, handle);
 
-    return VMI_EVENT_RESPONSE_NONE;
+    return;
 }
 
-static event_response_t createfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void createfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t create_options = drakvuf_get_function_argument(drakvuf, info, 9);
@@ -1150,7 +1230,7 @@ static event_response_t createfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     if (create_options & FILE_DELETE_ON_CLOSE)
         createfile_cb_impl(drakvuf, info, handle);
 
-    return VMI_EVENT_RESPONSE_NONE;
+    return;
 }
 
 /*
@@ -1162,84 +1242,131 @@ static event_response_t createfile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
  *  FILE_INFORMATION_CLASS FileInformationClass
  * );
  *
- * When FileInformationClass is FileDispositionInformation then FileInformation points to
+ * When FileInformationClass is FILE_DISPOSITION_INFORMATION then FileInformation points to
  * struct _FILE_DISPOSITION_INFORMATION {
  *  BOOLEAN DeleteFile;
+ * } *
+ * and when it is FILE_DISPOSITION_INFORMATION_EX to
+ * struct _FILE_DISPOSITION_INFORMATION_EX {
+ *  ULONG Flags;   // FILE_DISPOSITION_DELETE, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_DISPOSITION_ON_CLOSE, ...
  * }
  */
-static event_response_t setinformation_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+/* Whether a disposition (FILE_DISPOSITION_INFORMATION or _EX) at fileinfo deletes the file. False if unreadable. */
+static bool read_disposition(vmi_instance_t vmi, drakvuf_trap_info_t* info, addr_t fileinfo, uint32_t fileinfoclass,
+    bool* del)
+{
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = info->regs->cr3,
+        .addr = fileinfo
+    );
+
+    if (fileinfoclass == FILE_DISPOSITION_INFORMATION)
+    {
+        // BOOLEAN DeleteFile
+        uint8_t delete_file = 0;
+        if ( VMI_FAILURE == vmi_read_8(vmi, &ctx, &delete_file) )
+            return false;
+        *del = delete_file;
+        return true;
+    }
+
+    // ULONG Flags (DeleteFileW of Windows 10 1709 and later: FILE_DISPOSITION_DELETE | POSIX_SEMANTICS...)
+    uint32_t flags = 0;
+    if ( VMI_FAILURE == vmi_read_32(vmi, &ctx, &flags) )
+        return false;
+    *del = flags & FILE_DISPOSITION_DELETE;
+    return true;
+}
+
+/* The deletion through the handle is cancelled: the file stays tracked only as a modified one (-M) */
+static void cancel_deletion(filedelete* f, drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi,
+    addr_t handle)
+{
+    auto it = f->files.find({info->attached_proc_data.pid, handle});
+    if (it == f->files.end() || it->second.second != FILEEXTR_DELETE)
+        return;
+
+    uint64_t fo_flags = 0;
+    if (f->dump_modified && get_file_object_flags(drakvuf, info, vmi, f, handle, &fo_flags) &&
+        (fo_flags & FO_FILE_MODIFIED))
+        it->second.second = FILEEXTR_WRITE;
+    else
+        f->files.erase(it);
+}
+
+static void setinformation_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
     {
         PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->attached_proc_data.pid, info->attached_proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     filedelete* f = (filedelete*)info->trap->data;
 
     if (f->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    uint32_t fileinfoclass = drakvuf_get_function_argument(drakvuf, info, 5);
+    if (fileinfoclass != FILE_DISPOSITION_INFORMATION && fileinfoclass != FILE_DISPOSITION_INFORMATION_EX)
+        return;
+
+    auto vmi = vmi_lock_guard(drakvuf);
 
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
     addr_t fileinfo = drakvuf_get_function_argument(drakvuf, info, 3);
-    uint32_t fileinfoclass = drakvuf_get_function_argument(drakvuf, info, 5);
 
-    event_response_t response = 0;
-    if (fileinfoclass == FILE_DISPOSITION_INFORMATION)
+    bool del = false;
+    if (!read_disposition(vmi, info, fileinfo, fileinfoclass, &del))
+        return;
+
+    if (!del)
     {
-        uint8_t del = 0;
-        ACCESS_CONTEXT(ctx);
-        ctx.translate_mechanism = VMI_TM_PROCESS_DTB;
-        ctx.dtb = info->regs->cr3;
-        ctx.addr = fileinfo;
-
-        if ( VMI_FAILURE == vmi_read_8(vmi, &ctx, &del) )
-            goto done;
-
-        if (del)
-        {
-            auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
-            if (filename.empty()) filename = "<UNKNOWN>";
-
-            f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_DELETE};
-        }
+        cancel_deletion(f, drakvuf, info, vmi, handle);
+        return;
     }
-
-done:
-    drakvuf_release_vmi(drakvuf);
-    return response;
-}
-
-static event_response_t writefile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
-{
-    if (!info->attached_proc_data.pid)
-    {
-        PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
-            "attached process\n",
-            info->attached_proc_data.pid, info->attached_proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
-    }
-
-    filedelete* f = (filedelete*)info->trap->data;
-
-    if (f->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
-
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
-
-    addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
 
     auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
     if (filename.empty()) filename = "<UNKNOWN>";
 
-    f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_WRITE};
+    f->files[ {info->attached_proc_data.pid, handle}] = {filename, FILEEXTR_DELETE};
+}
+
+static void writefile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    if (!info->attached_proc_data.pid)
+    {
+        PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
+            "attached process\n",
+            info->attached_proc_data.pid, info->attached_proc_data.tid);
+        return;
+    }
+
+    filedelete* f = (filedelete*)info->trap->data;
+
+    // Written files are dumped only with -M (deleted ones are tracked by their deletion)
+    if (f->is_stopping() || !f->dump_modified)
+        return;
+
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+
+    addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
+    auto key = std::make_pair(info->attached_proc_data.pid, handle);
+
+    // A handle that deletes the file stays a deletion
+    if (!f->files.count(key))
+    {
+        auto filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
+        if (filename.empty()) filename = "<UNKNOWN>";
+
+        f->files[key] = {filename, FILEEXTR_WRITE};
+    }
 
     drakvuf_release_vmi(drakvuf);
-    return 0;
+    return;
 }
 
 /*
@@ -1249,34 +1376,56 @@ static event_response_t writefile_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
  * calls but returns from injected functions. To distinguish such situations
  * we use the regestry of processes/threads being processed.
  */
-static event_response_t close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
     {
         PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->attached_proc_data.pid, info->attached_proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     filedelete* f = (filedelete*)info->trap->data;
     vmi_lock_guard vmi(drakvuf);
 
+    /*
+     * An injection of this plugin runs in the thread (its steps return to the first instruction of NtClose, and its
+     * ZwClose of the section calls NtClose), or ended in this event: not a call of the application.
+     */
+    auto thread = std::make_pair(info->attached_proc_data.pid, info->attached_proc_data.tid);
+    if (f->closing_handles.count(thread))
+        return;
+    auto finished = f->finished_event.find(thread);
+    if (finished != f->finished_event.end())
+    {
+        if (finished->second == info->event_uid)
+            return;
+        f->finished_event.erase(finished);
+    }
+
     addr_t handle = drakvuf_get_function_argument(drakvuf, info, 1);
 
     auto file_info = f->files.find({info->attached_proc_data.pid, handle});
-    const auto reason = file_info->second.second;
-
     if ( f->files.end() == file_info )
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
+
+    const auto reason = file_info->second.second;
 
     uint64_t handle_count = 1;
     if (get_file_object_handle_count(drakvuf, info, f, handle, &handle_count))
     {
-        if (handle_count > 1) return VMI_EVENT_RESPONSE_NONE;
+        /*
+         * Another handle keeps the file object open (it is not tracked): forget this one, so that its value, used
+         * again for another file, does not carry this file's name and reason.
+         */
+        if (handle_count > 1)
+        {
+            f->files.erase(file_info);
+            return;
+        }
     }
 
-    event_response_t response = 0;
     if (f->use_injector)
     {
         /*
@@ -1286,37 +1435,37 @@ static event_response_t close_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         if (filename.empty())
             goto done;
 
-        if ( START_READFILE_SUCCEED == start_readfile(drakvuf, info, vmi, handle, filename.c_str(), &response) )
+        if ( START_READFILE_SUCCEED == start_readfile(drakvuf, info, vmi, handle, filename.c_str(), reason) )
             goto done;
     }
 
     if (f->files.erase({info->attached_proc_data.pid, handle}) > 0)
     {
         if (f->is_stopping())
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
 
         // We detect the fact of closing of the previously modified file.
         grab_file_by_handle(f, drakvuf, vmi, info, handle, reason);
     }
 
 done:
-    return response;
+    return;
 }
 
-static event_response_t createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     if (!info->attached_proc_data.pid)
     {
         PRINT_DEBUG("[FILEDELETE2] [PID:%d] [TID:%d] Error: Failed to get "
             "attached process\n",
             info->attached_proc_data.pid, info->attached_proc_data.tid);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     filedelete* f = (filedelete*)info->trap->data;
 
-    if (f->is_stopping())
-        return VMI_EVENT_RESPONSE_NONE;
+    if (f->is_stopping() || !f->dump_modified)
+        return;
 
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
 
@@ -1332,6 +1481,9 @@ static event_response_t createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
     if ( !(0x2 & access_mask) ) // SECTION_MAP_WRITE
         goto done;
 
+    if (f->files.count({info->attached_proc_data.pid, handle}))
+        goto done;
+
     filename = get_file_name(f, drakvuf, vmi, info, handle, nullptr, nullptr);
     if (filename.empty()) filename = "<UNKNOWN>";
 
@@ -1339,13 +1491,13 @@ static event_response_t createsection_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
 
 done:
     drakvuf_release_vmi(drakvuf);
-    return 0;
+    return;
 }
 
 
 static void register_trap( drakvuf_t drakvuf, const char* syscall_name,
     drakvuf_trap_t* trap,
-    event_response_t(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
+    void(*hook_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) )
 {
     if ( !drakvuf_get_kernel_symbol_rva( drakvuf, syscall_name, &trap->breakpoint.rva) ) throw -1;
 
@@ -1356,12 +1508,17 @@ static void register_trap( drakvuf_t drakvuf, const char* syscall_name,
     if ( ! drakvuf_add_trap( drakvuf, trap ) ) throw -1;
 }
 
+} // namespace filedelete_ns
+
+using namespace filedelete_ns;
+
 filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_format_t output)
     : drakvuf(drakvuf)
     , offsets(new size_t[__OFFSET_MAX])
     , dump_folder(c->dump_folder)
     , format(output)
     , use_injector(c->filedelete_use_injector)
+    , dump_modified(c->dump_modified_files)
     , sequence_number()
 {
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -1370,10 +1527,12 @@ filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_for
 
     if (!this->use_injector)
     {
-        assert(sizeof(traps)/sizeof(traps[0]) > 2);
+        assert(sizeof(traps)/sizeof(traps[0]) > 5);
         register_trap(drakvuf, "NtSetInformationFile", &traps[0], setinformation_cb);
         register_trap(drakvuf, "NtWriteFile",          &traps[1], writefile_cb);
         register_trap(drakvuf, "NtClose",              &traps[2], close_cb);
+        register_trap(drakvuf, "NtCreateFile",         &traps[4], createfile_cb);
+        register_trap(drakvuf, "NtOpenFile",           &traps[5], openfile_cb);
         /* TODO
         register_trap(drakvuf, "NtDeleteFile",            &traps[3], deletefile_cb);
         register_trap(drakvuf, "ZwDeleteFile",            &traps[4], deletefile_cb); */
@@ -1407,6 +1566,11 @@ filedelete::filedelete(drakvuf_t drakvuf, const filedelete_config* c, output_for
     if ( !drakvuf_get_kernel_struct_size(drakvuf, "_CONTROL_AREA", &this->control_area_size) )
         throw -1;
 
+    // Optional: without them a dump of the section ends at a page boundary
+    this->fcb_filesize_known =
+        drakvuf_get_kernel_struct_member_rva(drakvuf, "_FILE_OBJECT", "FsContext", &this->fsctx_offset) &&
+        drakvuf_get_kernel_struct_member_rva(drakvuf, "_FSRTL_ADVANCED_FCB_HEADER", "FileSize", &this->fcb_filesize_offset);
+
     if ( VMI_PM_LEGACY == drakvuf_get_page_mode(drakvuf) )
         this->mmpte_size = 4;
     else
@@ -1427,6 +1591,17 @@ filedelete::~filedelete()
      */
     for (unsigned long i = 0; i < sizeof(traps)/sizeof(traps[0]); ++i)
         drakvuf_remove_trap(drakvuf, &traps[i], nullptr);
+
+    // The stop timed out with a thread still in an injection: it is left with the injection's registers
+    for (auto injector : injections)
+    {
+        fprintf(stderr, "[FILEDELETE] thread %d:%d left in an injection reading '%s'\n",
+            injector->target_pid, injector->target_tid, injector->filename ?: "");
+        drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
+        g_free(injector->filename);
+        g_free(injector->buffer);
+        g_free(injector);
+    }
     delete[] offsets;
 }
 

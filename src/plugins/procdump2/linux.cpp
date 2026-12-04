@@ -188,7 +188,7 @@ void linux_procdump::read_vm(drakvuf_t drakvuf, vmi_instance_t vmi, vm_area_info
 
     std::vector<void*> access_ptrs(num_pages, nullptr);
 
-    if (VMI_SUCCESS == vmi_mmap_guest(vmi, &ctx, num_pages, PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS == drakvuf_mmap_guest_ro(drakvuf, &ctx, num_pages, access_ptrs.data()))
     {
         for (size_t i = 0; i < num_pages; ++i)
         {
@@ -792,12 +792,10 @@ bool linux_procdump::is_process_handled(vmi_pid_t pid)
     return this->finished.find(pid) != this->finished.end();
 }
 
-event_response_t linux_procdump::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
+void linux_procdump::do_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info* info)
 {
     if (!is_process_handled(info->proc_data.pid))
         start_dump_process(info->proc_data.pid, 1);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 linux_procdump::linux_procdump(drakvuf_t drakvuf, const procdump2_config* config, output_format_t output)

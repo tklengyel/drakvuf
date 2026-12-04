@@ -122,7 +122,7 @@
 #include "private.h"
 #include "ssdtmon.h"
 
-static std::array<uint8_t, 32> ssdtmon_sha256_calc(vmi_instance_t vmi, addr_t addr, size_t size)
+static std::array<uint8_t, 32> ssdtmon_sha256_calc(drakvuf_t drakvuf, addr_t addr, size_t size)
 {
     std::array<uint8_t, 32> out{ 0 };
 
@@ -141,7 +141,7 @@ static std::array<uint8_t, 32> ssdtmon_sha256_calc(vmi_instance_t vmi, addr_t ad
         .addr = addr
     );
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &ctx, num_pages, PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &ctx, num_pages, access_ptrs.data()))
         return out;
 
     auto checksum = g_checksum_new(G_CHECKSUM_SHA256);
@@ -172,7 +172,7 @@ static std::array<uint8_t, 32> ssdtmon_sha256_calc(vmi_instance_t vmi, addr_t ad
     return out;
 }
 
-event_response_t write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     ssdtmon* s = (ssdtmon*)info->trap->data;
 
@@ -196,7 +196,6 @@ event_response_t write_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             );
         }
     }
-    return 0;
 }
 
 static bool get_driver_base(drakvuf_t drakvuf, ssdtmon* plugin, const char* driver_name, addr_t* base)
@@ -430,9 +429,9 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
 
     bool is64 = (drakvuf_get_page_mode(drakvuf) == VMI_PM_IA32E);
     // SDT - 4 pointers long
-    this->sdt_crc = ssdtmon_sha256_calc(vmi, this->sdt_va, is64 ? 32 : 16);
+    this->sdt_crc = ssdtmon_sha256_calc(drakvuf, this->sdt_va, is64 ? 32 : 16);
     // SDT shadow - 8 pointers long
-    this->sdt_shadow_crc = ssdtmon_sha256_calc(vmi, this->sdt_shadow_va, is64 ? 64 : 32);
+    this->sdt_shadow_crc = ssdtmon_sha256_calc(drakvuf, this->sdt_shadow_va, is64 ? 64 : 32);
 }
 
 bool ssdtmon::stop_impl()
@@ -441,11 +440,11 @@ bool ssdtmon::stop_impl()
     {
         bool is64 = (drakvuf_get_page_mode(drakvuf) == VMI_PM_IA32E);
         vmi_lock_guard vmi(drakvuf);
-        if (sdt_crc != ssdtmon_sha256_calc(vmi, sdt_va, is64 ? 32 : 16))
+        if (sdt_crc != ssdtmon_sha256_calc(drakvuf, sdt_va, is64 ? 32 : 16))
         {
             fmt::print(format, "ssdtmon", drakvuf, nullptr, keyval("Table", fmt::Qstr("SDT")));
         }
-        if (sdt_shadow_crc != ssdtmon_sha256_calc(vmi, sdt_shadow_va, is64 ? 64 : 32))
+        if (sdt_shadow_crc != ssdtmon_sha256_calc(drakvuf, sdt_shadow_va, is64 ? 64 : 32))
         {
             fmt::print(format, "ssdtmon", drakvuf, nullptr, keyval("Table", fmt::Qstr("SDTShadow")));
         }

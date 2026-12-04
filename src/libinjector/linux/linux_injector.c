@@ -169,7 +169,7 @@ static bool check_userspace_int3_trap(linux_injector_t injector, drakvuf_trap_in
     return true;
 }
 
-event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     linux_injector_t injector = info->trap->data;
     base_injector_t base_injector = &injector->base_injector;
@@ -178,7 +178,22 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
         info->regs->rip, info->regs->cr3, info->vcpu, info->proc_data.tid);
 
     if (!check_userspace_int3_trap(injector, info))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
+
+    // Own the target thread from its first injected step: plugins keep observing it, but cannot change it
+    if (!injector->injection_registered && info->proc_data.pid == injector->target_pid &&
+        info->proc_data.tid == injector->target_tid)
+    {
+        // Another injection (a plugin's inject_function_call) is in progress there: wait for a later hit
+        if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
+        {
+            PRINT_DEBUG("Thread %u is busy with another injection, waiting for a later hit\n", info->proc_data.tid);
+            return;
+        }
+        injector->injection_registered = true;
+        injector->injection_reg_pid = info->proc_data.pid;
+        injector->injection_reg_tid = info->proc_data.tid;
+    }
 
     // reset the override on every run
     base_injector->step_override = false;
@@ -217,10 +232,10 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!base_injector->step_override)
         base_injector->step += 1;
 
-    return event;
+    handle_gprs_registers(drakvuf, info, event);
 }
 
-static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     linux_injector_t injector = info->trap->data;
 
@@ -229,7 +244,7 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
         info->regs->cr3, info->proc_data.pid, info->proc_data.ppid, info->proc_data.tid);
 
     if (info->proc_data.pid != injector->target_pid || info->proc_data.tid != injector->target_tid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // rcx register should have the address for userspace rip
     // for x64 systems
@@ -257,6 +272,7 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
 
         // Unsubscribe from the trap
         drakvuf_remove_trap(drakvuf, info->trap, NULL);
+        injector->wait_trap_active = false;
     }
     else
     {
@@ -266,40 +282,43 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
         print_stack(drakvuf, info, info->regs->rsp);
         g_free(bp);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t kernel_panic_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void kernel_panic_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     // right now we are in kernel space
     PRINT_DEBUG("Kernel panic. PID: %u PPID: %u TID: %u\n",
         info->proc_data.pid, info->proc_data.ppid, info->proc_data.tid);
 
     drakvuf_interrupt(drakvuf, SIGDRAKVUFKERNELPANIC);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t kernel_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void kernel_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     linux_injector_t injector = info->trap->data;
 
     if (info->proc_data.pid != injector->target_pid || info->proc_data.tid != injector->target_tid)
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
 
     // right now we are in kernel space
     PRINT_DEBUG("Target thread exit. PID: %u PPID: %u TID: %u\n",
         info->proc_data.pid, info->proc_data.ppid, info->proc_data.tid);
 
     drakvuf_interrupt(drakvuf, SIGDRAKVUFCRASH);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static bool is_interrupted(drakvuf_t drakvuf, void* data __attribute__((unused)))
 {
     return drakvuf_is_interrupted(drakvuf);
+}
+
+/* the syscall entry trap of inject() is on its stack: remove it before inject() returns */
+static void remove_wait_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_t* trap)
+{
+    if (!injector->wait_trap_active)
+        return;
+    drakvuf_remove_trap(drakvuf, trap, NULL);
+    injector->wait_trap_active = false;
 }
 
 static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
@@ -330,6 +349,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
         fprintf(stderr, "Failed to set trap wait_for_target_process_cb callback\n");
         return false;
     }
+    injector->wait_trap_active = true;
 
     addr_t kernel_base = drakvuf_get_kernel_base(drakvuf);
 
@@ -337,6 +357,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "_text", &_text) )
     {
         PRINT_DEBUG("Failed to get RVA of _text\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -346,6 +367,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "panic", &panic) )
     {
         PRINT_DEBUG("Failed to get RVA of panic\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -364,6 +386,7 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if (!drakvuf_add_trap(drakvuf, &trap_panic))
     {
         fprintf(stderr, "Failed to set trap kernel_panic_cb callback\n");
+        remove_wait_trap(drakvuf, injector, &trap);
         return false;
     }
 
@@ -371,6 +394,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "do_exit", &exit) )
     {
         PRINT_DEBUG("Failed to get RVA of do_exit\n");
+        remove_wait_trap(drakvuf, injector, &trap);
+        drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
         return false;
     }
 
@@ -389,6 +414,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     if (!drakvuf_add_trap(drakvuf, &trap_exit))
     {
         fprintf(stderr, "Failed to set trap kernel_exit_cb callback\n");
+        remove_wait_trap(drakvuf, injector, &trap);
+        drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
         return false;
     }
 
@@ -401,6 +428,17 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
 
     drakvuf_remove_trap(drakvuf, &trap_panic, NULL);
     drakvuf_remove_trap(drakvuf, &trap_exit, NULL);
+    // the target thread may never have made a system call
+    remove_wait_trap(drakvuf, injector, &trap);
+
+    if (injector->injection_registered)
+    {
+        drakvuf_trap_info_t reg_info = { 0 };
+        reg_info.proc_data.pid = injector->injection_reg_pid;
+        reg_info.proc_data.tid = injector->injection_reg_tid;
+        drakvuf_remove_exclusive_injection(drakvuf, &reg_info, injector);
+        injector->injection_registered = false;
+    }
 
     if (SIGDRAKVUFTIMEOUT == drakvuf_is_interrupted(drakvuf))
         injector->rc = INJECTOR_TIMEOUTED;

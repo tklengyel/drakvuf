@@ -120,10 +120,10 @@ ReturnHook::~ReturnHook()
     {
         PRINT_DEBUG("[LIBHOOK] destroying return hook...\n");
         // read in libhook.hpp why this happens
-        this->trap_->cb = [](drakvuf_t, drakvuf_trap_info_t*) -> event_response_t
+        this->trap_->cb = [](drakvuf_t, drakvuf_trap_info_t*) -> void
         {
             PRINT_DEBUG("[LIBHOOK] drakvuf called deleted hook, replaced by nullstub\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         };
         if (this->display_name_ != this->trap_->name)
         {

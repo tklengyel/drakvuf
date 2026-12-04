@@ -107,7 +107,7 @@
 
 #include "win_utils.h"
 
-event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 event_response_t injector_int3_terminate_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 #endif

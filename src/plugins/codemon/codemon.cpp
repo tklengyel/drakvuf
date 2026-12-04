@@ -300,7 +300,7 @@ void free_all(dump_metadata_struct* dump_metadata)
  * @param dump_metadata containing the dump size and the dump file path
  * @return if the dump was successful or not
  */
-bool dump_memory_region(vmi_instance_t vmi, codemon* plugin, access_context_t* ctx, dump_metadata_struct* dump_metadata)
+bool dump_memory_region(drakvuf_t drakvuf, codemon* plugin, access_context_t* ctx, dump_metadata_struct* dump_metadata)
 {
     bool dump_success = false;
 
@@ -333,7 +333,7 @@ bool dump_memory_region(vmi_instance_t vmi, codemon* plugin, access_context_t* c
         goto error;
     }
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, ctx, num_pages, access_ptrs))
     {
         PRINT_DEBUG("[CODEMON] Failed mmap guest\n");
         goto error;
@@ -426,7 +426,7 @@ bool set_dump_paths(const char* dump_dir, dump_metadata_struct* dump_metadata)
  * @param ctx the memory access context
  * @param dump_metadata containing the dump size and the dump file path
  */
-void get_sha256_memory(vmi_instance_t vmi, access_context_t* ctx, dump_metadata_struct* dump_metadata)
+void get_sha256_memory(drakvuf_t drakvuf, access_context_t* ctx, dump_metadata_struct* dump_metadata)
 {
     void** access_ptrs = nullptr;
 
@@ -460,7 +460,7 @@ void get_sha256_memory(vmi_instance_t vmi, access_context_t* ctx, dump_metadata_
         goto error;
     }
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, ctx, num_pages, PROT_READ, access_ptrs))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, ctx, num_pages, access_ptrs))
     {
         PRINT_DEBUG("[CODEMON] Failed mmap guest\n");
         goto error;
@@ -658,7 +658,7 @@ bool codemon::analyse_memory(const drakvuf_trap_info_t* trap_info, dump_metadata
 
     //get the hash
     //    The checksum of the current analyzed memory (vad or page)
-    get_sha256_memory(vmi, &ctx_memory_dump, dump_metadata);
+    get_sha256_memory(drakvuf, &ctx_memory_dump, dump_metadata);
     if (dump_metadata->sha256sum == nullptr)
     {
         PRINT_DEBUG("[CODEMON] Could not get SHA256 of dumpfile\n");
@@ -724,7 +724,7 @@ bool codemon::analyse_memory(const drakvuf_trap_info_t* trap_info, dump_metadata
         //   future if the identical memory would be dumped again
 
         //If the dump fails
-        if (!dump_memory_region(vmi, this, &ctx_memory_dump, dump_metadata))
+        if (!dump_memory_region(drakvuf, this, &ctx_memory_dump, dump_metadata))
         {
             PRINT_DEBUG("[CODEMON] Could not dump memory\n");
             if (dump_metadata->dump_file)
@@ -755,7 +755,7 @@ bool codemon::analyse_memory(const drakvuf_trap_info_t* trap_info, dump_metadata
 /**
 * This is the callback of the write trap. If an instruction write got detected on a monitored page, this callback is executed
 */
-event_response_t codemon::write_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+void codemon::write_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     auto params = libhook::GetTrapParams<AccessFaultResult>(trap_info);
     if (log_everything)
@@ -774,7 +774,7 @@ event_response_t codemon::write_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     if (!exec_hook)
     {
         PRINT_DEBUG("[CODEMON] Failed to create exec hook X. Keeping write trap W on GFN 0x%lx\n", trap_info->trap->memaccess.gfn);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto exec_hook_params = libhook::GetTrapParams<AccessFaultResult>(exec_hook->trap_);
@@ -784,7 +784,6 @@ event_response_t codemon::write_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     this->memaccess_hooks.insert(std::move(exec_hook));
 
     PRINT_DEBUG("[CODEMON] Replaced write hook on GFN 0x%lx with execute hook\n", trap_info->trap->memaccess.gfn);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 void codemon::remove_memaccess_hook(drakvuf_trap_info_t* trap_info)
@@ -807,9 +806,8 @@ void codemon::remove_memaccess_hook(drakvuf_trap_info_t* trap_info)
 * This is the callback of the execute trap. If an instruction fetch got detected on a monitored page, this callback is executed
 * @param drakvuf the drakvuf plugin
 * @param trap_info information regarding the trap event
-* @return VMI_EVENT_RESPONSE_NONE
 */
-event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+void codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     auto params = libhook::GetTrapParams<AccessFaultResult>(trap_info);
     PRINT_DEBUG("[CODEMON] Caught X on PA 0x%lx, frame VA 0x%lx, CR3 0x%lx\n", trap_info->trap_pa, trap_info->regs->rip, trap_info->regs->cr3);
@@ -823,7 +821,7 @@ event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_inf
         {
             this->remove_memaccess_hook(trap_info);
             PRINT_DEBUG("[CODEMON] Removed filtered hook for PA 0x%lx", trap_info->trap_pa);
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -833,7 +831,7 @@ event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     {
         PRINT_DEBUG("[CODEMON] failed to allocate dump_metadata_struct, unhooking\n");
         this->remove_memaccess_hook(trap_info);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     bool malware = this->analyse_memory(trap_info, dump_metadata.get(), params->page_va);
@@ -847,7 +845,7 @@ event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     {
         PRINT_DEBUG("[CODEMON] Failed to create write hook. Keeping execute hook on GFN 0x%lx\n", trap_info->trap->memaccess.gfn);
         free_all(dump_metadata.get());
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto write_hook_params = libhook::GetTrapParams<AccessFaultResult>(write_hook->trap_);
@@ -859,15 +857,13 @@ event_response_t codemon::execute_faulted_cb(drakvuf_t drakvuf, drakvuf_trap_inf
 
     PRINT_DEBUG("[CODEMON] Replaced execute hook X on GFN 0x%lx with write hook W\n", trap_info->trap->memaccess.gfn);
     free_all(dump_metadata.get());
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  * This method is called when the mmAccessFault handler returns, right before the actual code execution continues.
  * It is used to grab the physical address, that got assigned to the virtual
  */
-event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+void codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     auto params = libhook::GetTrapParams<AccessFaultResult>(trap_info);
 
@@ -902,21 +898,21 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
                     PRINT_DEBUG("[CODEMON] Failed to load page via page fault, CR3=0x%lx, Addr=0x%lx\n", trap_info->regs->cr3, params->page_va);
                     this->pf_in_progress.erase(std::make_pair(params->target_pid, params->target_tid));
                     this->mmAccessFaultReturnHook.reset();
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
 
                 // this is our first try, so we page fault
-                if (vmi_request_page_fault(vmi, trap_info->vcpu, params->page_va, 0) == VMI_SUCCESS)
+                if (drakvuf_request_page_fault(drakvuf, trap_info, params->page_va, 0) == DRAKVUF_MUTATE_OK)
                 {
                     PRINT_DEBUG("[CODEMON] Failed to request page, performing page fault for CR3=0x%lx, Addr=0x%lx\n", trap_info->regs->cr3, params->page_va);
                     this->pf_in_progress.insert(std::make_pair(params->target_pid, params->target_tid));
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
                 else
                 {
                     PRINT_DEBUG("[CODEMON] Failed to request page fault for CR3=0x%lx, Addr=0x%lx\n", trap_info->regs->cr3, params->page_va);
                     this->mmAccessFaultReturnHook.reset();
-                    return VMI_EVENT_RESPONSE_NONE;
+                    return;
                 }
             }
         }
@@ -939,7 +935,7 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
         {
             PRINT_DEBUG("[CODEMON] Failed to create execute trap X. Not monitoring GFN 0x%lx\n", gfn);
             this->mmAccessFaultReturnHook.reset();
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
 
         auto exec_hook_params = libhook::GetTrapParams<AccessFaultResult>(exec_hook->trap_);
@@ -953,7 +949,6 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
     // Destroys this return trap, because it is specific for specific page_va.
     // This was the trap being called when the physical address got computed.
     this->mmAccessFaultReturnHook.reset();
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
@@ -966,7 +961,7 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
  * This method is based on some ideas of the IPT plugin
 
  */
-event_response_t codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
+void codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     //Checks if a filter was set and applies it:
     //This applies only to the trap set up. If the program dies in the meantime, the trap continues and might rise the
@@ -974,7 +969,7 @@ event_response_t codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     if (this->filter_executable)
     {
         if (*this->filter_executable != trap_info->proc_data.name)
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
     }
 
 #ifdef DRAKVUF_DEBUG
@@ -991,7 +986,7 @@ event_response_t codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     if (fault_va & (1ULL << 63))
     {
         PRINT_DEBUG("[CODEMON] Don't trap in kernel %d 0x%lx\n", pid, fault_va);
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     //Right now we are at the beginning of the MmAccessFault method. We get the fault_va which can be received (as above) from reading it from the stack as seconds element.
@@ -1004,14 +999,12 @@ event_response_t codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_tra
     if (!this->mmAccessFaultReturnHook)
     {
         PRINT_DEBUG("[CODEMON] Could not create accessFaultReturnTrap\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     auto params = libhook::GetTrapParams<AccessFaultResult>(this->mmAccessFaultReturnHook->trap_);
     params->setResultCallParams(drakvuf, trap_info);
     params->page_va = fault_va;
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
@@ -1022,21 +1015,21 @@ event_response_t codemon::mm_access_fault_hook_cb(drakvuf_t drakvuf, drakvuf_tra
  *
  * This part is shamelessly stolen from libusermode.
  */
-event_response_t codemon::ki_system_service_handler_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void codemon::ki_system_service_handler_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     PRINT_DEBUG("[CODEMON] Entered system service handler\n");
     proc_data_t proc_data = info->attached_proc_data;
     if (!proc_data.tid)
     {
         PRINT_DEBUG("[CODEMON] Failed to get thread id in system service handler!\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     bool our_fault = this->pf_in_progress.find(std::make_pair(proc_data.pid, proc_data.tid)) != this->pf_in_progress.end();
     if (!our_fault)
     {
         PRINT_DEBUG("[CODEMON] Not suppressing service exception - not our fault\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     // emulate `ret` instruction
@@ -1044,17 +1037,18 @@ event_response_t codemon::ki_system_service_handler_cb(drakvuf_t drakvuf, drakvu
     if (!saved_rip)
     {
         PRINT_DEBUG("[CODEMON] Error while reading the saved RIP in system service handler\n");
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     page_mode_t pm = drakvuf_get_page_mode(drakvuf);
     bool is32 = (pm != VMI_PM_IA32E);
 
     constexpr int EXCEPTION_CONTINUE_EXECUTION = 0;
-    info->regs->rip = saved_rip;
-    info->regs->rsp += (is32 ? 4 : 8);
-    info->regs->rax = EXCEPTION_CONTINUE_EXECUTION;
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    x86_registers_t regs = *info->regs;
+    regs.rip = saved_rip;
+    regs.rsp += (is32 ? 4 : 8);
+    regs.rax = EXCEPTION_CONTINUE_EXECUTION;
+    drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
 }
 
 codemon::codemon(drakvuf_t drakvuf, const codemon_config_struct* config, output_format_t output)

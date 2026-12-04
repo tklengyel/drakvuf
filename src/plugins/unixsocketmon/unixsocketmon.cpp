@@ -208,11 +208,11 @@ std::vector<uint8_t> unixsocketmon::get_socket_message(drakvuf_t drakvuf, drakvu
     return data;
 }
 
-event_response_t unixsocketmon::sock_send_msg_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void unixsocketmon::sock_send_msg_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     uint32_t family_type;
     if (!get_socket_family_type(drakvuf, info, &family_type))
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     auto socket_family_str = socket_family_to_str((socket_family_t)family_type);
 
     uint64_t size = 0;
@@ -246,8 +246,6 @@ event_response_t unixsocketmon::sock_send_msg_cb(drakvuf_t drakvuf, drakvuf_trap
     }
 
     g_free(out.contents);
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 unixsocketmon::unixsocketmon(drakvuf_t drakvuf, const unixsocketmon_config* config, output_format_t output)

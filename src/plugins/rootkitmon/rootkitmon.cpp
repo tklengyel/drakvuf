@@ -220,7 +220,7 @@ static std::vector<std::pair<addr_t, size_t>> get_pe_sections(void* module, addr
  * Given address and size, calculate SHA256 of a given memory region.
  * Partially taken from memdump plugin.
  */
-static sha256_checksum_t calc_checksum(vmi_instance_t vmi, addr_t address, size_t size)
+static sha256_checksum_t calc_checksum(drakvuf_t drakvuf, addr_t address, size_t size)
 {
     sha256_checksum_t out{ 0 };
 
@@ -237,7 +237,7 @@ static sha256_checksum_t calc_checksum(vmi_instance_t vmi, addr_t address, size_
         .addr = address
     );
 
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &ctx, num_pages, PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &ctx, num_pages, access_ptrs.data()))
     {
         PRINT_DEBUG("[ROOTKITMON] Failed to map guest VA 0x%lx\n", ctx.addr);
         return out;
@@ -307,18 +307,17 @@ static std::vector<std::pair<addr_t, gdt_entry_t>> enumerate_gdt(vmi_instance_t 
 /**
  * This is the callback of the fwpkclnt.sys function FwpmCalloutAdd0.
 */
-static event_response_t wfp_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void wfp_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<rootkitmon*>(info->trap->data);
     report(drakvuf, plugin->format, "Function", "Called", "FwpmCalloutAdd0");
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  * This is the callback of the memory trap.
  * If an instruction writes into the page where HalPrivateDispatchTable located, this callback is executed.
 */
-static event_response_t halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<rootkitmon*>(info->trap->data);
     // Table size is unknown, assume 0x100 bytes
@@ -326,14 +325,12 @@ static event_response_t halprivatetable_overwrite_cb(drakvuf_t drakvuf, drakvuf_
     {
         report(drakvuf, plugin->format, "SystemStruct", "Modified", "HalPrivateDispatchTable");
     }
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-static event_response_t check_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static void check_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = GetTrapPlugin<rootkitmon>(info);
     plugin->check_ci(drakvuf, info);
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static void initialize_ci_checks(drakvuf_t drakvuf, rootkitmon* plugin, const rootkitmon_config* config)
@@ -395,7 +392,7 @@ static void initialize_ci_checks(drakvuf_t drakvuf, rootkitmon* plugin, const ro
     // Fill initial values
     if (VMI_SUCCESS != vmi_read_8_va(vmi, plugin->ci_enabled_va, 4, &plugin->ci_enabled) )
         throw -1;
-    plugin->ci_callbacks = calc_checksum(vmi, plugin->ci_callbacks_va, get_ci_table_size(vmi));
+    plugin->ci_callbacks = calc_checksum(drakvuf, plugin->ci_callbacks_va, get_ci_table_size(vmi));
 
     plugin->syscall_hooks.push_back(plugin->createSyscallHook("SeValidateImageHeader", check_cb));
     plugin->syscall_hooks.push_back(plugin->createSyscallHook("SeValidateImageData", check_cb));
@@ -412,7 +409,7 @@ static void initialize_drv_checks(drakvuf_t drakvuf, rootkitmon* plugin)
             {
                 vmi_lock_guard vmi(drakvuf);
                 // 28 Major functions + DriverUnload + DriverStartIo = 30 pointers
-                auto drv_obj_crc = calc_checksum(vmi, info->base_addr + plugin->offsets[DRIVER_OBJECT_STARTIO], plugin->guest_ptr_size * 30);
+                auto drv_obj_crc = calc_checksum(drakvuf, info->base_addr + plugin->offsets[DRIVER_OBJECT_STARTIO], plugin->guest_ptr_size * 30);
                 // Calculate FASTIO_DISPATCH array as well if present
                 addr_t fastio_addr = 0;
                 if (VMI_SUCCESS != vmi_read_addr_va(vmi, info->base_addr + plugin->offsets[DRIVER_OBJECT_FASTIODISPATCH], 0, &fastio_addr))
@@ -421,7 +418,7 @@ static void initialize_drv_checks(drakvuf_t drakvuf, rootkitmon* plugin)
                     throw -1;
                 }
                 if (fastio_addr)
-                    drv_obj_crc = merge(drv_obj_crc, calc_checksum(vmi, fastio_addr, plugin->fastio_size));
+                    drv_obj_crc = merge(drv_obj_crc, calc_checksum(drakvuf, fastio_addr, plugin->fastio_size));
                 plugin->driver_object_checksums[info->base_addr] = drv_obj_crc;
                 // Enumerate all device_stacks of a particular driver
                 plugin->driver_stacks[info->base_addr] = plugin->enumerate_driver_stacks(vmi, info->base_addr);
@@ -449,7 +446,7 @@ bool rootkitmon::enumerate_cores(vmi_instance_t vmi)
             PRINT_DEBUG("[ROOTKITMON] [VCPU] %zu LSTAR 0x%lx\n", vcpu, lstar);
 
             // Calculate IDT checksum
-            auto idt_checksum = calc_checksum(vmi, idtr_base, idtr_limit + 1);
+            auto idt_checksum = calc_checksum(drakvuf, idtr_base, idtr_limit + 1);
 
             // Enumerate GDT entries
             auto gdt = enumerate_gdt(vmi, gdtr_base, gdtr_limit);
@@ -494,7 +491,7 @@ static bool driver_visitor(drakvuf_t drakvuf, const module_info_t* module_info, 
 
     // Map 1 4KB page with PE header
     void* module = nullptr;
-    if (VMI_SUCCESS != vmi_mmap_guest(vmi, &a_ctx, 1, PROT_READ, &module) || !module )
+    if (VMI_SUCCESS != drakvuf_mmap_guest_ro(drakvuf, &a_ctx, 1, &module) || !module )
     {
         PRINT_DEBUG("[ROOTKITMON] Failed to map guest VA 0x%lx\n", a_ctx.addr);
         return true;
@@ -506,7 +503,7 @@ static bool driver_visitor(drakvuf_t drakvuf, const module_info_t* module_info, 
     for (const auto& [virt_addr, virt_size] : get_pe_sections(module, module_info->base_addr))
     {
         auto aligned_size = align_by_page(virt_size);
-        auto section_hash = calc_checksum(vmi, virt_addr, aligned_size);
+        auto section_hash = calc_checksum(drakvuf, virt_addr, aligned_size);
         driver_hash       = merge(driver_hash, section_hash);
     }
     plugin->driver_sections_checksums[module_info->base_addr] = { std::move(driver_hash), (const char*)module_info->full_name->contents };
@@ -701,7 +698,7 @@ void rootkitmon::check_ci(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         report(drakvuf, format, "SystemStruct", "Modified", "g_CiEnabled");
     }
 
-    if (this->ci_callbacks != calc_checksum(vmi, this->ci_callbacks_va, get_ci_table_size(vmi)))
+    if (this->ci_callbacks != calc_checksum(drakvuf, this->ci_callbacks_va, get_ci_table_size(vmi)))
     {
         report(drakvuf, format, "SystemStruct", "Modified", "g_CiCallbacks");
     }
@@ -736,7 +733,7 @@ void rootkitmon::check_filter_callbacks(drakvuf_t drakvuf)
  *  Callback to check if EFLAGS.SMAP were edited. If we've reached this point, MSR_LSTAR was changed and we've been redirected
  *  to custom syscall callback instead of default.
  */
-event_response_t rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
     vmi_lock_guard vmi(drakvuf);
@@ -751,22 +748,20 @@ event_response_t rootkitmon::rop_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
         // Release memory hook. If EFLAGS.SMAP wasn't set at this point, we don't need this bp anymore
         plugin->rop_hooks.erase(info->trap->breakpoint.addr);
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /**
  *  Callback to check if MSR_LSTAR were edited to redirect syscall to a custom user-defined callback,
  *  it's the first point before setting FLAGS.SMAP(AC) to disable SMAP technology before syscall
  */
-event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
 
     PRINT_DEBUG("[ROOTKITMON] LSTAR: %lx -> %lx\n", plugin->msr_lstar[info->vcpu], info->reg->value);
     if (plugin->msr_lstar[info->vcpu] == info->reg->value)
     {
-        return VMI_EVENT_RESPONSE_NONE;
+        return;
     }
 
     {
@@ -789,7 +784,7 @@ event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
         if (VMI_SUCCESS == vmi_read_va(vmi, info->reg->value, 4, sizeof(instr), (void*)&instr, nullptr) && instr == 0xc3) // ret (C3)
         {
             PRINT_DEBUG("[ROOTKITMON] LSTAR: Skip modification by PatchGuard\n");
-            return VMI_EVENT_RESPONSE_NONE;
+            return;
         }
     }
 
@@ -810,11 +805,9 @@ event_response_t rootkitmon::msr_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         delete trap_;
     });
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+void rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     rootkitmon* plugin = static_cast<rootkitmon*>(info->trap->data);
 
@@ -828,8 +821,6 @@ event_response_t rootkitmon::cr4_callback(drakvuf_t drakvuf, drakvuf_trap_info_t
     {
         report(drakvuf, plugin->format, "SecurityFeature", "Disabled", "CR4.SMAP");
     }
-
-    return VMI_EVENT_RESPONSE_NONE;
 }
 
 std::unique_ptr<libhook::ManualHook> rootkitmon::register_profile_hook(drakvuf_t drakvuf, const char* profile, const char* dll_name,
