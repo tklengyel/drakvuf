@@ -123,7 +123,8 @@ enum target_hook_state
     HOOK_FIRST_TRY,
     HOOK_PAGEFAULT_RETRY,
     HOOK_FAILED,
-    HOOK_OK
+    HOOK_OK,
+    HOOK_LOST   // was HOOK_OK, then its page left the frame; hooked again when the page is faulted back in
 };
 
 struct hook_target_entry_t
