@@ -169,6 +169,9 @@ typedef struct os_interface
     bool (*get_current_thread_id)
     (drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint32_t* thread_id);
 
+    bool (*get_current_process_and_thread)
+    (drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* process, addr_t* attached_process, uint32_t* thread_id);
+
     bool (*get_thread_previous_mode)
     (drakvuf_t drakvuf, addr_t kthread, privilege_mode_t* previous_mode);
 
