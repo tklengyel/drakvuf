@@ -196,6 +196,9 @@ struct drakvuf
     vmi_event_t cr4_event;
     vmi_event_t interrupt_event;
     vmi_event_t mem_event;
+#ifdef VMI_EVENT_SLAT_REMAP_UNDONE
+    vmi_event_t remap_undone_event;
+#endif
     vmi_event_t debug_event;
     vmi_event_t cpuid_event;
     vmi_event_t io_event;

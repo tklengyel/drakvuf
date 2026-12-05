@@ -682,6 +682,86 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     return rsp;
 }
 
+#ifdef VMI_EVENT_SLAT_REMAP_UNDONE
+/*
+ * The device model wrote to the frame of a remapped page, so the hypervisor pointed our view back at that
+ * frame and sent an event (no vCPU is involved). The page has new content: the breakpoints on it and their
+ * shadow copy describe code that is gone. Drop them all, lazily armed or with traps; a trap removed later
+ * by its owner is then simply not found. An owner that set the trap's lost_cb is told once the page is
+ * torn down.
+ */
+static void remap_undone(drakvuf_t drakvuf, addr_t gfn, uint16_t view)
+{
+    struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns, GSIZE_TO_POINTER(gfn));
+    if (view != drakvuf->altp2m_idx || !remapped_gfn || !remapped_gfn->active)
+        return;
+
+    PRINT_DEBUG("Remap of GFN 0x%lx undone by the hypervisor, dropping its breakpoints\n", gfn);
+
+    flush_vmi(drakvuf);
+    GSList* lost = NULL;
+    GSList* copy = g_slist_copy((GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn)));
+    for (GSList* l = copy; l; l = l->next)
+    {
+        struct wrapper* c = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, l->data);
+        if (!c)
+            continue;
+        for (GSList* t = c->traps; t; t = t->next)
+        {
+            drakvuf_trap_t* trap = (drakvuf_trap_t*)t->data;
+            g_hash_table_remove(drakvuf->breakpoint_lookup_trap, trap);
+            if (trap->lost_cb)
+                lost = g_slist_prepend(lost, trap);
+        }
+        g_slist_free(c->traps);
+        c->traps = NULL;
+
+        /* The gfn list has an entry per trap of the breakpoint: leave the one the release drops */
+        GSList* on_gfn = (GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn));
+        on_gfn = g_slist_remove_all(on_gfn, l->data);
+        on_gfn = g_slist_prepend(on_gfn, l->data);
+        g_hash_table_insert(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn), on_gfn);
+
+        breakpoint_release_pa_entry(drakvuf, c);
+    }
+    g_slist_free(copy);
+
+    /* Another memory trap on the page keeps the guard's container: the remap is gone all the same */
+    remapped_gfn->active = 0;
+    process_free_requests(drakvuf);
+
+    for (GSList* l = lost; l; l = l->next)
+    {
+        drakvuf_trap_t* trap = (drakvuf_trap_t*)l->data;
+        trap->lost_cb(drakvuf, trap);
+    }
+    g_slist_free(lost);
+}
+
+static event_response_t remap_undone_cb(vmi_instance_t vmi, vmi_event_t* event)
+{
+    UNUSED(vmi);
+    drakvuf_t drakvuf = (drakvuf_t)event->data;
+    drakvuf_lock_and_get_vmi(drakvuf);
+    remap_undone(drakvuf, event->slat_remap_undone_event.gfn, event->slat_remap_undone_event.slat_id);
+    drakvuf_release_vmi(drakvuf);
+    return 0;
+}
+#endif
+
+/* Optional: only a hypervisor that reports undone remaps has the event */
+static void register_remap_undone_event(drakvuf_t drakvuf)
+{
+#ifdef VMI_EVENT_SLAT_REMAP_UNDONE
+    SETUP_SLAT_REMAP_UNDONE_EVENT(&drakvuf->remap_undone_event, remap_undone_cb);
+    drakvuf->remap_undone_event.data = drakvuf;
+    if (VMI_FAILURE == vmi_register_event(drakvuf->vmi, &drakvuf->remap_undone_event))
+        PRINT_DEBUG("The hypervisor does not report undone remaps\n");
+#else
+    UNUSED(drakvuf);
+#endif
+}
+
 static event_response_t pre_mem_cb(vmi_instance_t vmi, vmi_event_t* event)
 {
     UNUSED(vmi);
@@ -2236,6 +2316,8 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
         fprintf(stderr, "Failed to register generic mem event\n");
         return 0;
     }
+
+    register_remap_undone_event(drakvuf);
 
     if (VMI_FAILURE == vmi_set_mem_event(drakvuf->vmi, drakvuf->sink_page_gfn, VMI_MEMACCESS_RWX, drakvuf->altp2m_idx))
     {
