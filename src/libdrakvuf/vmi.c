@@ -682,13 +682,277 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     return rsp;
 }
 
+/*
+ * Breakpoints placed by a kernel VA are followed, because pageable kernel code can leave memory:
+ *  - the frame is reused and filled by the device model: the hypervisor undoes the remap and
+ *    remap_undone() drops the breakpoints of the page (lost_kernel_breakpoints);
+ *  - the page comes back in another frame while the breakpoint stays on the old one.
+ * In both cases the page returns through a page fault. MmAccessFault is trapped (64-bit Windows only),
+ * and on the return of a fault on such a page its breakpoints are placed again or moved. A fault brings
+ * in the pages around it as well (read clustering), without a fault of their own, so the breakpoints
+ * of the pages near the faulting address are checked too. A trap with lost_cb is left to its owner.
+ */
+#define KERNEL_BREAKPOINT_FAULT_WINDOW 16 /* pages on each side */
+
+static bool near_fault(addr_t va, addr_t fault_va)
+{
+    addr_t page = va >> 12;
+    addr_t fault_page = fault_va >> 12;
+
+    return page + KERNEL_BREAKPOINT_FAULT_WINDOW >= fault_page && page <= fault_page + KERNEL_BREAKPOINT_FAULT_WINDOW;
+}
+
+static void kernel_breakpoint_page_ref(drakvuf_t drakvuf, addr_t va, bool add)
+{
+    gpointer page = GSIZE_TO_POINTER(va >> 12);
+    gsize count = GPOINTER_TO_SIZE(g_hash_table_lookup(drakvuf->kernel_breakpoint_pages, page));
+
+    if ( add )
+        g_hash_table_insert(drakvuf->kernel_breakpoint_pages, page, GSIZE_TO_POINTER(count + 1));
+    else if ( count > 1 )
+        g_hash_table_insert(drakvuf->kernel_breakpoint_pages, page, GSIZE_TO_POINTER(count - 1));
+    else
+        g_hash_table_remove(drakvuf->kernel_breakpoint_pages, page);
+}
+
+static void forget_kernel_breakpoint(drakvuf_t drakvuf, const drakvuf_trap_t* trap)
+{
+    struct kernel_breakpoint* kbp = (struct kernel_breakpoint*)g_hash_table_lookup(drakvuf->kernel_breakpoints, trap);
+    if ( !kbp )
+        kbp = (struct kernel_breakpoint*)g_hash_table_lookup(drakvuf->lost_kernel_breakpoints, trap);
+    if ( !kbp )
+        return;
+
+    g_hash_table_remove(drakvuf->kernel_breakpoints, trap);
+    g_hash_table_remove(drakvuf->lost_kernel_breakpoints, trap);
+    kernel_breakpoint_page_ref(drakvuf, kbp->va, false);
+    g_slice_free(struct kernel_breakpoint, kbp);
+}
+
+struct access_fault_ret
+{
+    drakvuf_t drakvuf;
+    addr_t va;
+    addr_t rsp;
+};
+
+static void free_access_fault_ret_trap(drakvuf_trap_t* trap)
+{
+    struct access_fault_ret* ret = (struct access_fault_ret*)trap->data;
+
+    ret->drakvuf->access_fault_ret_traps = g_slist_remove(ret->drakvuf->access_fault_ret_traps, trap);
+    g_slice_free(struct access_fault_ret, ret);
+    g_slice_free(drakvuf_trap_t, trap);
+}
+
+static event_response_t access_fault_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+static event_response_t access_fault_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
+bool inject_trap_va(drakvuf_t drakvuf, drakvuf_trap_t* trap, addr_t dtb, addr_t va, addr_t pa)
+{
+    if ( !inject_trap_pa(drakvuf, trap, pa) )
+        return 0;
+
+    if ( drakvuf->pm != VMI_PM_IA32E || !(va >> 47) || trap->lost_cb ||
+        trap->cb == access_fault_cb || trap->cb == access_fault_ret_cb )
+        return 1;
+
+    forget_kernel_breakpoint(drakvuf, trap);
+
+    struct kernel_breakpoint* kbp = (struct kernel_breakpoint*)g_slice_alloc0(sizeof(struct kernel_breakpoint));
+    kbp->va = va;
+    kbp->dtb = dtb;
+    g_hash_table_insert(drakvuf->kernel_breakpoints, trap, kbp);
+    kernel_breakpoint_page_ref(drakvuf, va, true);
+    return 1;
+}
+
+/* Place the breakpoint again if it was lost and its page is present, move it if the page has another frame */
+static void follow_kernel_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
+{
+    struct wrapper* container = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_trap, trap);
+    struct kernel_breakpoint* kbp = (struct kernel_breakpoint*)g_hash_table_lookup(container ? drakvuf->kernel_breakpoints : drakvuf->lost_kernel_breakpoints, trap);
+    addr_t pa = 0;
+
+    if ( !kbp || VMI_FAILURE == vmi_pagetable_lookup(drakvuf->vmi, kbp->dtb, kbp->va, &pa) )
+        return;
+
+    addr_t va = kbp->va;
+    addr_t dtb = kbp->dtb;
+
+    if ( container )
+    {
+        if ( container->breakpoint.pa == pa )
+            return;
+
+        PRINT_DEBUG("Moving the breakpoint %s at VA 0x%lx from PA 0x%lx to 0x%lx\n", trap->name, va, container->breakpoint.pa, pa);
+        remove_trap(drakvuf, trap);
+    }
+
+    if ( !inject_trap_va(drakvuf, trap, dtb, va, pa) )
+    {
+        PRINT_DEBUG("Failed to place the breakpoint %s again at VA 0x%lx\n", trap->name, va);
+        forget_kernel_breakpoint(drakvuf, trap);
+    }
+}
+
+/*
+ * A fault near pages with kernel breakpoints returned. Place the lost breakpoints of the pages that
+ * are present now again and move the ones left on another frame, before the faulting instruction
+ * runs once more. Each is looked up through the page table it was placed with: a session space address
+ * maps to other frames in other sessions.
+ */
+static event_response_t access_fault_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    struct access_fault_ret* ret = (struct access_fault_ret*)info->trap->data;
+
+    if ( info->regs->rsp != ret->rsp + 8 )
+        return 0;
+
+    addr_t fault_va = ret->va;
+    drakvuf_remove_trap(drakvuf, info->trap, free_access_fault_ret_trap);
+
+    GSList* found = NULL;
+    GHashTableIter i;
+    gpointer key = NULL;
+    struct kernel_breakpoint* kbp = NULL;
+    ghashtable_foreach(drakvuf->lost_kernel_breakpoints, i, key, kbp)
+    {
+        if ( near_fault(kbp->va, fault_va) )
+            found = g_slist_prepend(found, key);
+    }
+    ghashtable_foreach(drakvuf->kernel_breakpoints, i, key, kbp)
+    {
+        if ( near_fault(kbp->va, fault_va) )
+            found = g_slist_prepend(found, key);
+    }
+
+    // the address was not present a moment ago
+    vmi_v2pcache_flush(drakvuf->vmi, ~0ull);
+
+    drakvuf_pause(drakvuf);
+    for (GSList* l = found; l; l = l->next)
+        follow_kernel_breakpoint(drakvuf, (drakvuf_trap_t*)l->data);
+    drakvuf_resume(drakvuf);
+    g_slist_free(found);
+
+    return 0;
+}
+
+/* MmAccessFault(FaultStatus, VirtualAddress, PreviousMode, TrapInformation) */
+static event_response_t access_fault_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    addr_t va = info->regs->rdx;
+
+    if ( !(va >> 47) )
+        return 0;
+
+    bool found = false;
+    for (addr_t page = (va >> 12) - KERNEL_BREAKPOINT_FAULT_WINDOW; !found && page <= (va >> 12) + KERNEL_BREAKPOINT_FAULT_WINDOW; page++)
+        found = g_hash_table_lookup(drakvuf->kernel_breakpoint_pages, GSIZE_TO_POINTER(page)) != NULL;
+    if ( !found )
+        return 0;
+
+    addr_t ret_addr = 0;
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = info->regs->cr3,
+        .addr = info->regs->rsp);
+    if ( VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &ret_addr) )
+        return 0;
+
+    struct access_fault_ret* ret = (struct access_fault_ret*)g_slice_alloc0(sizeof(struct access_fault_ret));
+    ret->drakvuf = drakvuf;
+    ret->va = va;
+    ret->rsp = info->regs->rsp;
+
+    drakvuf_trap_t* trap = (drakvuf_trap_t*)g_slice_alloc0(sizeof(drakvuf_trap_t));
+    trap->type = BREAKPOINT;
+    trap->name = "MmAccessFault ret";
+    trap->cb = access_fault_ret_cb;
+    trap->cb_force = true;
+    trap->data = ret;
+    trap->ttl = UNLIMITED_TTL;
+    trap->breakpoint.lookup_type = LOOKUP_DTB;
+    trap->breakpoint.dtb = info->regs->cr3;
+    trap->breakpoint.addr_type = ADDR_VA;
+    trap->breakpoint.addr = ret_addr;
+
+    drakvuf->access_fault_ret_traps = g_slist_prepend(drakvuf->access_fault_ret_traps, trap);
+    if ( !drakvuf_add_trap(drakvuf, trap) )
+        free_access_fault_ret_trap(trap);
+
+    return 0;
+}
+
+/* Trap MmAccessFault once there is a kernel breakpoint to follow (on failure they are not followed) */
+void follow_kernel_breakpoints(drakvuf_t drakvuf)
+{
+    if ( drakvuf->access_fault_trap_tried || drakvuf->os != VMI_OS_WINDOWS ||
+        !g_hash_table_size(drakvuf->kernel_breakpoints) )
+        return;
+
+    drakvuf->access_fault_trap_tried = true;
+
+    drakvuf_trap_t* trap = (drakvuf_trap_t*)g_slice_alloc0(sizeof(drakvuf_trap_t));
+    trap->type = BREAKPOINT;
+    trap->name = "MmAccessFault";
+    trap->cb = access_fault_cb;
+    trap->cb_force = true;
+    trap->ttl = UNLIMITED_TTL;
+    trap->breakpoint.lookup_type = LOOKUP_KERNEL;
+    trap->breakpoint.addr_type = ADDR_SYMBOL;
+    trap->breakpoint.symbol = "MmAccessFault";
+
+    if ( drakvuf_add_trap(drakvuf, trap) )
+        drakvuf->access_fault_trap = trap;
+    else
+    {
+        PRINT_DEBUG("Failed to trap MmAccessFault, kernel breakpoints are not followed\n");
+        g_slice_free(drakvuf_trap_t, trap);
+    }
+}
+
+static void free_kernel_breakpoints(drakvuf_t drakvuf)
+{
+    GHashTable* tables[] = { drakvuf->kernel_breakpoints, drakvuf->lost_kernel_breakpoints };
+
+    for (unsigned int t = 0; t < 2; t++)
+    {
+        GHashTableIter i;
+        gpointer key = NULL;
+        gpointer kbp = NULL;
+
+        if ( !tables[t] )
+            continue;
+
+        ghashtable_foreach(tables[t], i, key, kbp)
+        {
+            g_slice_free(struct kernel_breakpoint, kbp);
+        }
+        g_hash_table_destroy(tables[t]);
+    }
+    if ( drakvuf->kernel_breakpoint_pages )
+        g_hash_table_destroy(drakvuf->kernel_breakpoint_pages);
+
+    while ( drakvuf->access_fault_ret_traps )
+        free_access_fault_ret_trap((drakvuf_trap_t*)drakvuf->access_fault_ret_traps->data);
+    if ( drakvuf->access_fault_trap )
+        g_slice_free(drakvuf_trap_t, drakvuf->access_fault_trap);
+
+    drakvuf->kernel_breakpoints = NULL;
+    drakvuf->lost_kernel_breakpoints = NULL;
+    drakvuf->kernel_breakpoint_pages = NULL;
+    drakvuf->access_fault_trap = NULL;
+}
+
 #ifdef VMI_EVENT_SLAT_REMAP_UNDONE
 /*
  * The device model wrote to the frame of a remapped page, so the hypervisor pointed our view back at that
  * frame and sent an event (no vCPU is involved). The page has new content: the breakpoints on it and their
  * shadow copy describe code that is gone. Drop them all, lazily armed or with traps; a trap removed later
  * by its owner is then simply not found. An owner that set the trap's lost_cb is told once the page is
- * torn down.
+ * torn down. A trap without lost_cb that was placed by a kernel VA is placed again when the page returns.
  */
 static void remap_undone(drakvuf_t drakvuf, addr_t gfn, uint16_t view)
 {
@@ -710,8 +974,14 @@ static void remap_undone(drakvuf_t drakvuf, addr_t gfn, uint16_t view)
         {
             drakvuf_trap_t* trap = (drakvuf_trap_t*)t->data;
             g_hash_table_remove(drakvuf->breakpoint_lookup_trap, trap);
+            gpointer kbp = g_hash_table_lookup(drakvuf->kernel_breakpoints, trap);
             if (trap->lost_cb)
                 lost = g_slist_prepend(lost, trap);
+            else if (kbp)
+            {
+                g_hash_table_remove(drakvuf->kernel_breakpoints, trap);
+                g_hash_table_insert(drakvuf->lost_kernel_breakpoints, trap, kbp);
+            }
         }
         g_slist_free(c->traps);
         c->traps = NULL;
@@ -1371,6 +1641,8 @@ void remove_trap(drakvuf_t drakvuf,
         {
             struct wrapper* container = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_trap, trap);
 
+            forget_kernel_breakpoint(drakvuf, trap);
+
             if ( !container )
                 return;
 
@@ -1822,15 +2094,17 @@ bool inject_trap(drakvuf_t drakvuf,
     if ( VMI_FAILURE == vmi_pid_to_dtb(vmi, pid, &dtb) )
         return 0;
 
-    if ( trap->breakpoint.addr_type == ADDR_VA )
-        status = vmi_pagetable_lookup(vmi, dtb, trap->breakpoint.addr, &pa);
+    if ( trap->breakpoint.addr_type != ADDR_VA )
+        vaddr += trap->breakpoint.rva;
     else
-        status = vmi_pagetable_lookup(vmi, dtb, vaddr + trap->breakpoint.rva, &pa);
+        vaddr = trap->breakpoint.addr;
+
+    status = vmi_pagetable_lookup(vmi, dtb, vaddr, &pa);
 
     if ( VMI_FAILURE == status )
         return 0;
 
-    return inject_trap_pa(drakvuf, trap, pa);
+    return inject_trap_va(drakvuf, trap, dtb, vaddr, pa);
 }
 
 bool control_debug_trap(drakvuf_t drakvuf, bool toggle)
@@ -2201,6 +2475,9 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->breakpoint_lookup_pa = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_wrapper);
     drakvuf->breakpoint_lookup_gfn = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->breakpoint_lookup_trap = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->kernel_breakpoints = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->lost_kernel_breakpoints = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->kernel_breakpoint_pages = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->memaccess_lookup_gfn = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_wrapper);
     drakvuf->memaccess_lookup_trap = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->remapped_gfns = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_remapped_gfn);
@@ -2466,6 +2743,7 @@ void close_vmi(drakvuf_t drakvuf)
         g_hash_table_destroy(drakvuf->memaccess_lookup_trap);
     if (drakvuf->breakpoint_lookup_trap)
         g_hash_table_destroy(drakvuf->breakpoint_lookup_trap);
+    free_kernel_breakpoints(drakvuf);
     if (drakvuf->remove_traps)
         g_hash_table_destroy(drakvuf->remove_traps);
     if (drakvuf->injections_in_progress)

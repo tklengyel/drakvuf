@@ -245,6 +245,15 @@ struct drakvuf
     // val: GSList of addr_t* for trap locations
     GHashTable* breakpoint_lookup_trap; // key: trap pointer
     // val: struct breakpoint
+    GHashTable* kernel_breakpoints;      // key: trap pointer of a breakpoint placed by a kernel VA
+    // val: struct kernel_breakpoint
+    GHashTable* lost_kernel_breakpoints; // key: trap pointer dropped with its page (remap undone)
+    // val: struct kernel_breakpoint, to place the trap again when the page returns
+    GHashTable* kernel_breakpoint_pages; // key: VA >> 12
+    // val: number of traps of the two tables above on the page
+    drakvuf_trap_t* access_fault_trap;
+    bool access_fault_trap_tried;
+    GSList* access_fault_ret_traps;      // return traps of faults in flight
 
     GHashTable* memaccess_lookup_gfn;  // key: gfn of trap
     // val: struct memaccess
@@ -305,6 +314,12 @@ struct memaccess
     addr_t gfn;
     bool guard2;
     vmi_mem_access_t access;
+};
+
+struct kernel_breakpoint
+{
+    addr_t va;
+    addr_t dtb; /* the page table the VA was resolved with */
 };
 
 struct wrapper
