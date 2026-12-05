@@ -307,6 +307,10 @@ struct drakvuf_trap
     // Callback invoked when the trap hits api-hammering limit. If not set (NULL),
     // the trap will be simply unhooked (not deleted).
     void(*ah_cb)(drakvuf_t, drakvuf_trap_t*);
+    // Callback invoked after a breakpoint trap was dropped because the page under it got new
+    // content (the hypervisor undid the page's remap). The trap is unhooked (not deleted) by then;
+    // the owner may delete it and add traps. If not set (NULL), the owner is not told.
+    void(*lost_cb)(drakvuf_t, drakvuf_trap_t*);
 };
 
 

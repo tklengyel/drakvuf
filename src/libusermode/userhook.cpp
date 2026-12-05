@@ -366,6 +366,22 @@ static dll_t* create_dll_meta(drakvuf_t drakvuf, drakvuf_trap_info* info, userho
     return &it->second.back();
 }
 
+/*
+ * libdrakvuf dropped the hook's breakpoint, because the page under it got new content (its frame was
+ * reused). The function is still mapped at the same address of the process, only not present: the hook
+ * is placed again when the page is faulted back in, see access_fault_ret_cb().
+ */
+static void usermode_hook_lost_cb(drakvuf_t drakvuf, drakvuf_trap_t* trap)
+{
+    auto target = static_cast<hook_target_entry_t*>(trap->data);
+
+    PRINT_DEBUG("[USERHOOK] Lost hook of pid %d %s\n", target->pid, target->target_name.c_str());
+
+    target->trap = nullptr;
+    target->state = HOOK_LOST;
+    g_slice_free(drakvuf_trap_t, trap);
+}
+
 bool make_trap(vmi_instance_t vmi, drakvuf_t drakvuf, addr_t process_dtb, hook_target_entry_t* target, addr_t exec_func)
 {
     if (target->trap)
@@ -393,10 +409,14 @@ bool make_trap(vmi_instance_t vmi, drakvuf_t drakvuf, addr_t process_dtb, hook_t
     trap->breakpoint.addr_type = ADDR_PA;
     trap->breakpoint.addr = pa;
     trap->ttl = UNLIMITED_TTL;
+    trap->lost_cb = usermode_hook_lost_cb;
 
     if (drakvuf_add_trap(drakvuf, trap))
     {
         target->trap = trap;
+        auto& plugin = userhook::get_instance(drakvuf);
+        if (plugin.hooked_pages[target->pid].insert(exec_func >> 12).second)
+            plugin.hooked_pages_changed();
         return true;
     }
 
@@ -797,7 +817,124 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
     }
 
     plugin->loaded_dlls.erase(vec_it);
+    if (plugin->hooked_pages.erase(exit_pid))
+        plugin->hooked_pages_changed();
     return VMI_EVENT_RESPONSE_NONE;
+}
+
+/* The page of the hook was just faulted in: place the hook again if it was lost, move it if the frame changed */
+static void follow_hook(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t dtb, hook_target_entry_t& hook)
+{
+    if (!is_pagetable_loaded(vmi, hook.target_addr, dtb))
+        return;
+
+    if (hook.state == HOOK_OK && hook.trap)
+    {
+        addr_t pa = 0;
+        if (vmi_pagetable_lookup(vmi, dtb, hook.target_addr, &pa) != VMI_SUCCESS ||
+            pa == hook.trap->breakpoint.addr)
+            return;
+
+        PRINT_DEBUG("[USERHOOK] Moving hook of pid %d %s from 0x%lx to 0x%lx\n",
+            hook.pid, hook.target_name.c_str(), hook.trap->breakpoint.addr, pa);
+        drakvuf_remove_trap(drakvuf, hook.trap, wrap_delete);
+        hook.trap = nullptr;
+        hook.state = HOOK_LOST;
+    }
+
+    if (hook.state == HOOK_LOST && make_trap(vmi, drakvuf, dtb, &hook, hook.target_addr))
+        hook.state = HOOK_OK;
+}
+
+/*
+ * A hooked page that is trimmed from the working set comes back through a page fault of the process,
+ * not always in the frame the hook was placed on. On the return of a fault on such a page, place again
+ * the hooks libdrakvuf dropped meanwhile (HOOK_LOST) and move the ones left on the old frame.
+ */
+static event_response_t access_fault_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    auto plugin = get_trap_plugin<userhook>(info);
+    auto params = get_trap_params<access_fault_result_t>(info);
+
+    if (!params->verify_result_call_params(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    addr_t vaddr = params->vaddr;
+    plugin->destroy_trap(info->trap);
+
+    if (plugin->is_stopping())
+        return VMI_EVENT_RESPONSE_NONE;
+
+    proc_data_t proc_data = get_proc_data(drakvuf, info);
+    if (!plugin->is_hooked_page(proc_data.pid, vaddr))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    auto vmi = vmi_lock_guard(drakvuf);
+
+    // the address was not present a moment ago
+    vmi_v2pcache_flush(vmi, info->regs->cr3);
+
+    for (auto& dll : plugin->loaded_dlls[proc_data.pid])
+    {
+        for (auto& hook : dll.targets)
+        {
+            if (hook.target_addr >> 12 == vaddr >> 12)
+                follow_hook(drakvuf, vmi, info->regs->cr3, hook);
+        }
+    }
+
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+static event_response_t access_fault_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    auto plugin = get_trap_plugin<userhook>(info);
+
+    if (plugin->is_stopping())
+        return VMI_EVENT_RESPONSE_NONE;
+
+    proc_data_t proc_data = get_proc_data(drakvuf, info);
+
+    // MmAccessFault(FaultStatus, VirtualAddress, PreviousMode, TrapInformation)
+    addr_t vaddr = drakvuf_get_function_argument(drakvuf, info, 2);
+    if (!plugin->is_hooked_page(proc_data.pid, vaddr))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    auto trap = plugin->register_trap<access_fault_result_t>(
+            info,
+            access_fault_ret_cb,
+            breakpoint_by_pid_searcher());
+    if (!trap)
+        return VMI_EVENT_RESPONSE_NONE;
+
+    auto params = get_trap_params<access_fault_result_t>(trap);
+    params->set_result_call_params(info);
+    params->vaddr = vaddr;
+
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+bool userhook::is_hooked_page(vmi_pid_t pid, addr_t vaddr) const
+{
+    auto pages = hooked_pages.find(pid);
+    return pages != hooked_pages.end() && pages->second.count(vaddr >> 12);
+}
+
+/* Trap MmAccessFault only while there is a hooked page to follow */
+void userhook::hooked_pages_changed()
+{
+    if (!hooked_pages.empty() && !access_fault_trap && !is_stopping())
+    {
+        breakpoint_in_system_process_searcher bp;
+        access_fault_trap = register_trap(nullptr, access_fault_cb, bp.for_syscall_name("MmAccessFault"), nullptr, UNLIMITED_TTL);
+        if (!access_fault_trap)
+            PRINT_DEBUG("[USERHOOK] Failed to trap MmAccessFault\n");
+    }
+    else if (hooked_pages.empty() && access_fault_trap)
+    {
+        destroy_trap(access_fault_trap);
+        access_fault_trap = nullptr;
+    }
 }
 
 static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -844,7 +981,8 @@ static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             hook->trap = nullptr;
             hook->pid = proc_data.pid;
 
-            make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va);
+            if (make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va))
+                hook->state = HOOK_OK;
         }
     }
 
