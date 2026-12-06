@@ -108,11 +108,12 @@
 
 #include <libinjector/libinjector.h>
 
-using namespace filedelete;
+namespace filedelete_ns
+{
 
 void free_pool(std::map<addr_t, bool>& pools, addr_t va)
 {
-    for (auto pool: pools)
+    for (auto& pool: pools)
         if (va == pool.first)
         {
             pool.second = true;
@@ -122,7 +123,7 @@ void free_pool(std::map<addr_t, bool>& pools, addr_t va)
 
 addr_t find_pool(std::map<addr_t, bool>& pools)
 {
-    for (auto pool: pools)
+    for (auto& pool: pools)
         if (pool.second)
         {
             pool.second = false;
@@ -137,6 +138,7 @@ void free_resources(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     wrapper_t* injector = (wrapper_t*)info->trap->data;
     filedelete* f = injector->f;
 
+    f->injections.erase(injector);
     f->closing_handles[std::make_pair(injector->target_pid, injector->target_tid)] = true;
     free_pool(f->pools, injector->pool);
 
@@ -387,3 +389,5 @@ bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_in
 
     return true;
 }
+
+} // namespace filedelete_ns

@@ -120,6 +120,16 @@ public:
 
     procdump2(drakvuf_t drakvuf, const procdump2_config* config, output_format_t output);
     ~procdump2() = default;
+
+    // The OS implementation dumps the processes on finish and waits for the dumps in progress
+    virtual bool stop_impl() override
+    {
+        if (wp)
+            return wp->stop_impl();
+        if (lp)
+            return lp->stop_impl();
+        return pluginex::stop_impl();
+    }
 };
 
 #endif

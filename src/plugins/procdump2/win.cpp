@@ -394,6 +394,13 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
     if (drakvuf_lookup_injection(drakvuf, info))
         drakvuf_remove_injection(drakvuf, info);
 
+    // Another injection owns this thread (another plugin's injected call, the sample's injector): not here
+    if (drakvuf_lookup_injection(drakvuf, info))
+    {
+        PROCDUMP2_DEBUG(info, "Thread busy with another injection");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     if (auto ctx = continues_task(info))
     {
         dispatch_active(info, ctx);
@@ -495,19 +502,30 @@ bool win_procdump2::dispatch_pending(drakvuf_trap_info_t* info, std::shared_ptr<
 {
     bool result = false;
 
-    switch (ctx->stage())
+    try
     {
-        case procdump_stage::pending:
-            result = dispatch_pending_pending(info, ctx);
-            break;
+        switch (ctx->stage())
+        {
+            case procdump_stage::pending:
+                result = dispatch_pending_pending(info, ctx);
+                break;
 
-        case procdump_stage::suspend:
-            result = dispatch_pending_suspend(info, ctx);
-            break;
+            case procdump_stage::suspend:
+                result = dispatch_pending_suspend(info, ctx);
+                break;
 
-        default:
-            PROCDUMP2_DEBUG_CTX(info, ctx, "Wait pending stage here");
-            break;
+            default:
+                PROCDUMP2_DEBUG_CTX(info, ctx, "Wait pending stage here");
+                break;
+        }
+    }
+    catch (int)
+    {
+        // The first injected call failed, e.g. another callback of this event already changes the registers:
+        // give the thread back and keep the task pending (the worker state was the only change)
+        PROCDUMP2_DEBUG_CTX(info, ctx, "Failed to start in this thread, keep pending");
+        unstore_worker(info, ctx);
+        result = false;
     }
 
     PROCDUMP2_DEBUG_CTX(info, ctx, "Dispatch pending process: %s",
@@ -1835,6 +1853,16 @@ void win_procdump2::store_worker(drakvuf_trap_info_t* info,
     this->active[ctx->target_process_pid] = ctx;
 }
 
+/* undo store_worker: the task did not start in this thread */
+void win_procdump2::unstore_worker(drakvuf_trap_info_t* info,
+    std::shared_ptr<win_procdump2_ctx> ctx)
+{
+    if (this->working_threads.erase(info->attached_proc_data.tid) == 0)
+        return;
+    this->active.erase(ctx->target_process_pid);
+    this->pending[ctx->target_process_pid] = ctx;
+}
+
 void win_procdump2::restore_worker(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
@@ -2123,8 +2151,8 @@ void win_procdump2::start_dump_processes_on_stop()
     // On first stop call we collect PIDs for dump
 
     std::vector<vmi_pid_t> pids;
-    if (dump_process_on_finish)
-        pids.push_back(dump_process_on_finish);
+    if (dump_process_on_finish && *dump_process_on_finish)
+        pids.push_back(*dump_process_on_finish);
     if (dump_new_processes_on_finish)
     {
         auto running_processes_on_finish = get_running_processes();
