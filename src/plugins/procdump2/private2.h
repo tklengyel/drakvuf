@@ -105,12 +105,14 @@
 #ifndef PROCDUMP2_PRIVATE_H
 #define PROCDUMP2_PRIVATE_H
 
+#include <memory>
+
 struct procdump2_config
 {
     uint32_t timeout;
     const char* procdump_dir;
     dump_compression_t dump_compression;
-    vmi_pid_t dump_process_on_finish;
+    std::shared_ptr<const vmi_pid_t> dump_process_on_finish; // known only after the injection
     bool dump_new_processes_on_finish;
     const char* hal_profile;
     bool disable_kideliverapc_hook;

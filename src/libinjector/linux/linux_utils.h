@@ -184,6 +184,9 @@ struct linux_injector
     // int3 trap
     drakvuf_trap_t* bp;
 
+    // the syscall entry trap that waits for the target thread is still set
+    bool wait_trap_active;
+
     // execve
     bool fork;
     bool execve;

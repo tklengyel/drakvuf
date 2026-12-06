@@ -128,7 +128,7 @@ private:
     uint32_t                                             timeout{0};
     // TODO Use `std::filesystem::path`
     std::string const                                    procdump_dir;
-    vmi_pid_t const                                      dump_process_on_finish;
+    std::shared_ptr<const vmi_pid_t> const               dump_process_on_finish;
     bool const                                           dump_new_processes_on_finish;
     dump_compression_t const                             dump_compression;
 
@@ -303,6 +303,7 @@ private:
     void restore(drakvuf_trap_info_t*, procdump2_ns::return_ctx&);
     void restore_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void store_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
+    void unstore_worker(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void save_file_metadata(std::shared_ptr<procdump2_ns::win_procdump2_ctx>, proc_data_t*);
     bool start_copy_memory(drakvuf_trap_info_t*, std::shared_ptr<procdump2_ns::win_procdump2_ctx>);
     void start_dump_process(vmi_pid_t);
