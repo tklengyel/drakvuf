@@ -304,6 +304,21 @@ static bool refresh_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
     return 1;
 }
 
+static void fill_event_proc_data(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
+    proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data);
+
+static bool memaccess_has_post_cb(struct wrapper* s, vmi_mem_access_t access)
+{
+    for (GSList* loop = s->traps; loop; loop = loop->next)
+    {
+        drakvuf_trap_t* trap = (drakvuf_trap_t*)loop->data;
+        if (trap->cb && trap->memaccess.type == POST && (trap->memaccess.access & access))
+            return true;
+    }
+
+    return false;
+}
+
 /* Here we are in singlestep mode already and this is a singlstep cb */
 static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
 {
@@ -324,6 +339,17 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     }
 
     PRINT_DEBUG("Post mem cb @ 0x%lx vCPU %u altp2m %u\n", pass->pa, event->vcpu_id, event->slat_id);
+
+    /*
+     * _pre_mem_cb found no callback for the access and skipped the data of the process. A trap added since may
+     * have one: the vCPU has run one instruction, it is still in the same thread.
+     */
+    if (!pass->has_proc_data && memaccess_has_post_cb(s, pass->access))
+    {
+        drakvuf_trap_info_t tmp = { .regs = event->x86_regs, .vcpu = event->vcpu_id };
+        fill_event_proc_data(drakvuf, &tmp, &pass->proc_data, &pass->attached_proc_data);
+        pass->has_proc_data = true;
+    }
 
     vmi_pid_t pid = (drakvuf->os == VMI_OS_WINDOWS) ? pass->attached_proc_data.pid : pass->proc_data.pid;
     if (!drakvuf_is_ignored_process(drakvuf, pid))
@@ -433,7 +459,8 @@ static event_response_t post_mem_idrx_cb(vmi_instance_t vmi, vmi_event_t* event)
         VMI_EVENT_RESPONSE_SLAT_ID;
 }
 
-static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
+/* Start the trap info of a new event: no data of the process yet (fill_event_proc_data) */
+static void init_event_trap_info(drakvuf_trap_info_t* trap_info,
     proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data,
     vmi_event_t* event)
 {
@@ -443,24 +470,52 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
     trap_info->regs = event->x86_regs;
     trap_info->vcpu = event->vcpu_id;
+}
 
-    addr_t process_base = drakvuf_get_current_process(drakvuf, trap_info);
-    addr_t attached_proc = drakvuf_get_current_attached_process(drakvuf, trap_info);
-    uint32_t thread_id;
-    if (!drakvuf_get_current_thread_id(drakvuf, trap_info, &thread_id))
+/*
+ * Read the data of the current process, attached process and thread. It takes a few dozen reads of guest memory,
+ * so an event no callback takes skips it.
+ */
+static void fill_event_proc_data(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
+    proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data)
+{
+    addr_t process_base = 0;
+    addr_t attached_proc = 0;
+    uint32_t thread_id = 0;
+    bool have_thread_id;
+
+    if (drakvuf->osi.get_current_process_and_thread)
+    {
+        drakvuf_lock_and_get_vmi(drakvuf);
+        have_thread_id = drakvuf->osi.get_current_process_and_thread(drakvuf, trap_info, &process_base, &attached_proc, &thread_id);
+        drakvuf_release_vmi(drakvuf);
+    }
+    else
+    {
+        process_base = drakvuf_get_current_process(drakvuf, trap_info);
+        attached_proc = drakvuf_get_current_attached_process(drakvuf, trap_info);
+        have_thread_id = drakvuf_get_current_thread_id(drakvuf, trap_info, &thread_id);
+    }
+
+    if (!have_thread_id)
     {
 #ifdef DRAKVUF_DEBUG
         if ( drakvuf->json_kernel_path )
             PRINT_DEBUG("[TRAP_INFO] Failed to get TID\n");
 #endif
-        thread_id = 0;
         return;
     }
 
     drakvuf_get_process_data_priv(drakvuf, process_base, proc_data);
     proc_data->tid = thread_id;
 
-    if (attached_proc)
+    if (attached_proc && attached_proc == process_base)
+    {
+        // The thread is not attached to another process (the usual case): the same data, each with its own name
+        *attached_proc_data = *proc_data;
+        attached_proc_data->name = g_strdup(proc_data->name);
+    }
+    else if (attached_proc)
     {
         drakvuf_get_process_data_priv(drakvuf, attached_proc, attached_proc_data);
         attached_proc_data->tid = thread_id;
@@ -469,6 +524,14 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     trap_info->timestamp = g_get_real_time();
     copy_proc_data_from_priv(&trap_info->proc_data, proc_data);
     copy_proc_data_from_priv(&trap_info->attached_proc_data, attached_proc_data);
+}
+
+static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
+    proc_data_priv_t* proc_data, proc_data_priv_t* attached_proc_data,
+    vmi_event_t* event)
+{
+    init_event_trap_info(trap_info, proc_data, attached_proc_data, event);
+    fill_event_proc_data(drakvuf, trap_info, proc_data, attached_proc_data);
 }
 
 static void breakpoint_release_pa_entry(drakvuf_t drakvuf, struct wrapper* container);
@@ -502,6 +565,29 @@ static bool lazy_disarm_on_guard(drakvuf_t drakvuf, addr_t gfn)
     g_slist_free(copy);
     process_free_requests(drakvuf);
     return true;
+}
+
+/*
+ * Is there a callback to call for this access: a memaccess trap of the page (PRE or POST), or for an execution
+ * the traps of a breakpoint at the address (the simulated INT3)
+ */
+static bool memaccess_has_cb(drakvuf_t drakvuf, struct wrapper* s, vmi_mem_access_t access, addr_t pa)
+{
+    for (GSList* loop = s->traps; loop; loop = loop->next)
+    {
+        drakvuf_trap_t* trap = (drakvuf_trap_t*)loop->data;
+        if (trap->cb && (trap->memaccess.access & access))
+            return true;
+    }
+
+    if (access & VMI_MEMACCESS_X)
+    {
+        struct wrapper* sbp = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, GSIZE_TO_POINTER(pa));
+        if (sbp && sbp->traps)
+            return true;
+    }
+
+    return false;
 }
 
 /*
@@ -573,14 +659,21 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     drakvuf_trap_info_t trap_info;
     proc_data_priv_t proc_data;
     proc_data_priv_t attached_proc_data;
-    fill_common_event_trap_info(drakvuf, &trap_info, &proc_data, &attached_proc_data, event);
+    init_event_trap_info(&trap_info, &proc_data, &attached_proc_data, event);
+    /*
+     * An access only the guard of a breakpoint page takes (it has no callback) is common and needs no data of the
+     * process; _post_mem_cb reads it if a callback for the access has appeared by then.
+     */
+    bool has_cb = memaccess_has_cb(drakvuf, s, event->mem_event.out_access, pa);
+    if (has_cb)
+        fill_event_proc_data(drakvuf, &trap_info, &proc_data, &attached_proc_data);
     trap_info.trap_pa = pa;
 
     if (s->traps)
         trap_info.event_uid = ++drakvuf->event_counter;
 
     vmi_pid_t pid = (drakvuf->os == VMI_OS_WINDOWS) ? attached_proc_data.pid : proc_data.pid;
-    if (!drakvuf_is_ignored_process(drakvuf, pid))
+    if (has_cb && !drakvuf_is_ignored_process(drakvuf, pid))
     {
         GSList* loop = s->traps;
         drakvuf->in_callback = 1;
@@ -642,6 +735,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
         pass->access = event->mem_event.out_access;
         pass->proc_data = proc_data;
         pass->attached_proc_data = attached_proc_data;
+        pass->has_proc_data = has_cb;
 
         if (!s->memaccess.guard2)
         {
@@ -779,7 +873,10 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
     drakvuf_trap_info_t trap_info;
     proc_data_priv_t proc_data;
     proc_data_priv_t attached_proc_data;
-    fill_common_event_trap_info(drakvuf, &trap_info, &proc_data, &attached_proc_data, event);
+    init_event_trap_info(&trap_info, &proc_data, &attached_proc_data, event);
+    // A lazily armed breakpoint has no traps: no callback runs, so nobody needs the data of the process
+    if (s->traps)
+        fill_event_proc_data(drakvuf, &trap_info, &proc_data, &attached_proc_data);
     trap_info.trap_pa = pa;
     /* Used to optimize "single stepping" during injection.
      *
@@ -793,7 +890,7 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
         trap_info.event_uid = ++drakvuf->event_counter;
 
     vmi_pid_t pid = (drakvuf->os == VMI_OS_WINDOWS) ? attached_proc_data.pid : proc_data.pid;
-    if (!drakvuf_is_ignored_process(drakvuf, pid))
+    if (s->traps && !drakvuf_is_ignored_process(drakvuf, pid))
     {
         drakvuf->in_callback = 1;
         GSList* lists[2] = {drakvuf->catchall_breakpoint, s->traps};

@@ -141,6 +141,7 @@ int64_t win_get_current_process_userid(drakvuf_t drakvuf, drakvuf_trap_info_t* i
 bool win_get_process_dtb(drakvuf_t drakvuf, addr_t process_base, addr_t* dtb);
 
 bool win_get_current_thread_id(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint32_t* thread_id);
+bool win_get_current_process_and_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* process, addr_t* attached_process, uint32_t* thread_id);
 
 bool win_get_thread_previous_mode(drakvuf_t drakvuf, addr_t kthread, privilege_mode_t* previous_mode);
 

@@ -354,6 +354,7 @@ struct memcb_pass
     addr_t pa;
     proc_data_priv_t proc_data ;
     proc_data_priv_t attached_proc_data ;
+    bool has_proc_data; // false: _pre_mem_cb had no callback to call and did not read them
     struct remapped_gfn* remapped_gfn;
     vmi_mem_access_t access;
     GSList* traps;
