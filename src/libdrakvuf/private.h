@@ -367,6 +367,7 @@ struct memcb_pass
     struct remapped_gfn* remapped_gfn;
     vmi_mem_access_t access;
     GSList* traps;
+    uint64_t next_gfn; // the next page's gfn when the write may continue into its shadow copy, else 0
 };
 
 typedef struct intercept_process

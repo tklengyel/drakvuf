@@ -334,6 +334,69 @@ static bool memaccess_has_post_cb(struct wrapper* s, vmi_mem_access_t access)
     return false;
 }
 
+/* The longest write of one instruction that is not repeated (a 512-bit store) */
+#define MAX_WRITE_BYTES 64
+
+/*
+ * A write that starts in the last bytes of a page can continue into the next page. The single step that performs
+ * it runs in a view without the write guards, so the guard of that page does not see it and its shadow copy would
+ * keep the old bytes. Returns the gfn of the next page if it has a shadow copy with breakpoints, else 0.
+ */
+static uint64_t write_continues_into(drakvuf_t drakvuf, vmi_event_t* event, addr_t pa)
+{
+    if ( !(event->mem_event.out_access & VMI_MEMACCESS_W) || !event->mem_event.gla_valid ||
+        (pa & VMI_BIT_MASK(0, 11)) + MAX_WRITE_BYTES <= VMI_PS_4KB )
+        return 0;
+
+    addr_t next_va = (event->mem_event.gla & ~VMI_BIT_MASK(0, 11)) + VMI_PS_4KB;
+    addr_t next_pa = 0;
+    if ( VMI_FAILURE == vmi_pagetable_lookup(drakvuf->vmi, event->x86_regs->cr3, next_va, &next_pa) )
+        return 0;
+
+    uint64_t next_gfn = next_pa >> 12;
+    if ( !g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(next_gfn)) )
+        return 0;
+
+    return next_gfn;
+}
+
+/* Refresh the shadow copy of the page a write continued into (write_continues_into) */
+static bool refresh_next_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
+{
+    if ( !pass->next_gfn )
+        return 1;
+
+    /*
+     * How far the write went is not known, so no breakpoint counts as written near (pa is past all of them):
+     * reapply_breakpoint finds the ones whose instruction changed.
+     */
+    struct memcb_pass next =
+    {
+        .drakvuf = pass->drakvuf,
+        .gfn = pass->next_gfn,
+        .pa = ((pass->next_gfn + 1) << 12) - 1,
+    };
+
+    return refresh_shadow_copy(vmi, &next);
+}
+
+/* Refresh the shadow copies of the pages a write went to, after the write was done */
+static bool refresh_written_shadow_copies(drakvuf_t drakvuf, struct memcb_pass* pass)
+{
+    /*
+     * We need to copy the newly written page to the remapped gfn
+     * and reapply all traps. pass->traps is set only for a write to a page
+     * that had breakpoints when the write was intercepted. Use it as that
+     * flag only: the list itself may have been freed since.
+     */
+    if ( pass->traps &&
+        g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn)) &&
+        !refresh_shadow_copy(drakvuf->vmi, pass) )
+        return 0;
+
+    return refresh_next_shadow_copy(drakvuf->vmi, pass);
+}
+
 /* Here we are in singlestep mode already and this is a singlstep cb */
 static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
 {
@@ -403,15 +466,7 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
      */
     process_free_requests(drakvuf);
 
-    /*
-     * We need to copy the newly written page to the remapped gfn
-     * and reapply all traps. pass->traps is set only for a write to a page
-     * that had breakpoints when the write was intercepted. Use it as that
-     * flag only: the list itself may have been freed since.
-     */
-    if ( pass->traps &&
-        g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn)) &&
-        !refresh_shadow_copy(drakvuf->vmi, pass) )
+    if ( !refresh_written_shadow_copies(drakvuf, pass) )
     {
         fprintf(stderr, "Failed to refresh shadow copy\n");
         drakvuf->interrupted = 1;
@@ -458,7 +513,7 @@ static event_response_t post_mem_idrx_cb(vmi_instance_t vmi, vmi_event_t* event)
     drakvuf_t drakvuf = pass->drakvuf;
     drakvuf_lock_and_get_vmi(drakvuf);
 
-    if ( !refresh_shadow_copy(vmi, pass) )
+    if ( !refresh_shadow_copy(vmi, pass) || !refresh_next_shadow_copy(vmi, pass) )
     {
         fprintf(stderr, "Failed to refresh shadow copy in IDRX cb\n");
         drakvuf->interrupted = -1;
@@ -645,6 +700,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
         pass->pa = pa;
         pass->traps = (GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn));
         pass->remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns, GSIZE_TO_POINTER(pass->gfn));
+        pass->next_gfn = write_continues_into(drakvuf, event, pa);
 
         event->slat_id = 0;
 
@@ -765,6 +821,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 if ( pass->traps )
                     pass->remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
                             GSIZE_TO_POINTER(pass->gfn));
+                pass->next_gfn = write_continues_into(drakvuf, event, pa);
             }
         }
         else
