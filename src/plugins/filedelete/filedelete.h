@@ -109,8 +109,14 @@
 #include "plugins/plugins_ex.h"
 
 #include <map>
+#include <set>
 #include <utility>
 #include <cstdint>
+
+namespace filedelete_ns
+{
+struct wrapper_t;
+}
 
 // For `filedelete2`
 using handle_t = uint64_t;
@@ -148,11 +154,15 @@ public:
     size_t* offsets;
     size_t control_area_size = 0;
     size_t mmpte_size = 0;
+    addr_t fsctx_offset = 0;
+    addr_t fcb_filesize_offset = 0;
+    bool fcb_filesize_known = false;
 
     const char* dump_folder;
     uint32_t domid = 0;
     output_format_t format;
     bool use_injector = false;
+    bool dump_modified = false;          // -M: dump written files too, at the close of a handle that wrote them
 
     std::map<std::pair<vmi_pid_t, handle_t>, std::pair<file_name_t, file_extraction_reason_t>> files;
     int sequence_number = 0;
@@ -182,6 +192,8 @@ public:
     // * `false` otherwise.
     std::map<addr_t, bool> pools;
     std::map<std::pair<addr_t, uint32_t>, handled_t> closing_handles;
+    // The injections in progress, freed at exit if one has not ended
+    std::set<filedelete_ns::wrapper_t*> injections;
 };
 
 #endif
