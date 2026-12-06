@@ -681,6 +681,7 @@ struct wrapper_t : public call_result_t
     const syscall_t* sc;
     const char* type;
     uint16_t num;
+    addr_t kernel_rsp; // at the entry of the syscall's function, for a return trap of a call from user mode
 };
 
 #define SYSCALL_EX(_name, _alias, _ret, ...)                     \

@@ -117,6 +117,15 @@ public:
 
     std::unordered_map<vmi_pid_t, std::vector<syscalls_ns::syscalls_module>> procs;
 
+    /*
+     * Return traps of syscalls made from user mode that have not returned yet, per thread (pid << 32 | tid).
+     * A syscall may never come back to its return address (NtContinue, NtCallbackReturn, a thread that exits,
+     * code that returns through the kernel): see drop_abandoned_returns.
+     */
+    std::unordered_map<uint64_t, std::vector<drakvuf_trap_t*>> pending_returns;
+
+    void drop_abandoned_returns(const drakvuf_trap_info_t* info, addr_t user_rsp, bool returned);
+
     addr_t image_path_name;
     std::string win32k_profile;
     bool win32k_initialized;
