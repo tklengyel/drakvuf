@@ -111,6 +111,8 @@ static event_response_t wait_for_termination_cb(drakvuf_t drakvuf, drakvuf_trap_
 static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 static bool setup_wait_for_injected_process_trap(injector_t injector);
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+static void finish_after_detection(drakvuf_t drakvuf, injector_t injector);
+static event_response_t handle_resume_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
@@ -167,22 +169,7 @@ event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             return VMI_EVENT_RESPONSE_SET_REGISTERS;
         }
         case STEP3: // We are now in the return path from ResumeThread
-        {
-            PRINT_DEBUG("Resume RAX: 0x%lx\n", info->regs->rax);
-
-            injector->rc = (info->regs->rax == 1) ? INJECTOR_SUCCEEDED : INJECTOR_FAILED;
-
-            if (injector->rc == INJECTOR_FAILED)
-            {
-                fprintf(stderr, "Failed to resume\n");
-                return cleanup(drakvuf, info);
-            }
-            PRINT_DEBUG("Resume successful\n");
-            memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
-
-            injector->resumed = true;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return handle_resume_return(drakvuf, info);
         case STEP4: // exit loop
         {
             PRINT_DEBUG("Detected: %d\n", injector->detected);
@@ -205,6 +192,32 @@ event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     }
 
     return VMI_EVENT_RESPONSE_NONE;
+}
+
+/* STEP3: the hijacked thread is back from ResumeThread: restore its registers */
+static event_response_t handle_resume_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    injector_t injector = info->trap->data;
+
+    PRINT_DEBUG("Resume RAX: 0x%lx\n", info->regs->rax);
+
+    if (info->regs->rax != 1)
+    {
+        injector->rc = INJECTOR_FAILED;
+        fprintf(stderr, "Failed to resume\n");
+        return cleanup(drakvuf, info);
+    }
+    // The new process may have been detected already (it can run before this thread returns): keep its result
+    if (!injector->detected)
+        injector->rc = INJECTOR_SUCCEEDED;
+    PRINT_DEBUG("Resume successful\n");
+    memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
+
+    injector->resumed = true;
+    // Detected before this thread came back: its registers are restored now, so the injection ends here
+    if (injector->detected)
+        finish_after_detection(drakvuf, injector);
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
 }
 
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -268,6 +281,24 @@ static bool fill_created_process_info(injector_t injector, drakvuf_trap_info_t* 
     return success;
 }
 
+/*
+ * The new process was detected (it started, or with wait_for_exit it ended): end the injection, but only once the
+ * hijacked thread is back from ResumeThread (STEP3), which restores its registers. ResumeThread lets the new process
+ * run, possibly on another vCPU, before the hijacked thread returns; ending the loop then would leave that thread on
+ * the injected call's stack, with the breakpoint of its return removed, and crash the target process. STEP3 ends the
+ * injection itself in that case (it follows at once: the thread is in ResumeThread).
+ */
+static void finish_after_detection(drakvuf_t drakvuf, injector_t injector)
+{
+    if (!injector->resumed)
+    {
+        PRINT_DEBUG("Process detected before the hijacked thread returned from ResumeThread, waiting for it\n");
+        return;
+    }
+    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    drakvuf_interrupt(drakvuf, SIGINT);
+}
+
 static event_response_t wait_for_termination_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
@@ -302,8 +333,7 @@ static event_response_t wait_for_termination_cb(drakvuf_t drakvuf, drakvuf_trap_
     // Same reasoning as wait_for_injected_process_cb(): this trap already
     // gives a reliable, immediate signal, so finish now instead of waiting
     // for the STEP4 loop to notice via the original hijack breakpoint.
-    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
-    drakvuf_interrupt(drakvuf, SIGINT);
+    finish_after_detection(drakvuf, injector);
 
     return 0;
 }
@@ -360,8 +390,7 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
         // intermittent/indefinite hangs reported in #1758: detection already
         // succeeded here, so finish immediately instead of depending on a
         // second, unrelated event that may never arrive in time.
-        drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
-        drakvuf_interrupt(drakvuf, SIGINT);
+        finish_after_detection(drakvuf, injector);
     }
 
     return 0;
