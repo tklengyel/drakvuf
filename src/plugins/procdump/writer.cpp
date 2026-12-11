@@ -121,6 +121,8 @@ namespace
 static FILE* create_file(char const* path)
 {
     int fd = creat(path, S_IWUSR | S_IRUSR);
+    if (fd < 0)
+        return nullptr;
     return fdopen(fd, "w");
 }
 
