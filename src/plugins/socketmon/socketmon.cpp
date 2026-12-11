@@ -488,8 +488,9 @@ static std::pair<uint16_t, uint16_t> tcp_get_port(vmi_instance_t vmi, addr_t rcx
     if (!offsets)
         return std::make_pair(0, 0);
 
-    vmi_read_16_va(vmi, rcx + offsets[LOCAL_PORT],  0, &lport);
-    vmi_read_16_va(vmi, rcx + offsets[REMOTE_PORT], 0, &rport);
+    if (VMI_FAILURE == vmi_read_16_va(vmi, rcx + offsets[LOCAL_PORT],  0, &lport) ||
+        VMI_FAILURE == vmi_read_16_va(vmi, rcx + offsets[REMOTE_PORT], 0, &rport))
+        return std::make_pair(0, 0);
     lport = __bswap_16(lport);
     rport = __bswap_16(rport);
     return std::make_pair(lport, rport);
@@ -605,10 +606,10 @@ static bool udp_get_remote_info(vmi_lock_guard vmi, const udp_offsets_t& off, ad
             return false;
         if (VMI_FAILURE == vmi_read_addr_va(vmi, raddr + 2 * vmi_get_address_width(vmi), 0, &raddr) || !raddr)
             return false;
-        *rip = read_ip_string(vmi, ctx, raddr, family);
         if (VMI_FAILURE == vmi_read_16_va(vmi, udp_info + off.remote_port, 0, rport))
             return false;
         *rport = __bswap_16(*rport);
+        *rip = read_ip_string(vmi, ctx, raddr, family);
     }
     return true;
 }
