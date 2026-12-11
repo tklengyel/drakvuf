@@ -228,7 +228,7 @@ typedef struct drakvuf_trap_info
     proc_data_t proc_data ; /* Current owning process data */
     proc_data_t attached_proc_data ; /* Current attached process data */
     addr_t trap_pa;
-#ifdef LIBDRAKVUF_INTERNAL
+#if defined(LIBDRAKVUF_INTERNAL) || defined(DRAKVUF_LEGACY_PLUGIN_API)
     x86_registers_t* regs;
 #else
     /* Read-only for plugins: registers change only through drakvuf_set_registers (a copy, changed and passed there) */
@@ -971,8 +971,13 @@ typedef enum
  * Plugins change the guest only through libdrakvuf (see "Thread ownership" above), which knows who owns the thread:
  * LibVMI's calls that change guest memory, vCPU state, events, views or the VM itself do not compile outside
  * libdrakvuf and libinjector (built with LIBDRAKVUF_INTERNAL).
+ *
+ * The legacy-plugin-api build option (DRAKVUF_LEGACY_PLUGIN_API) lifts this for plugins that are not ported yet, at
+ * their own risk: these calls compile again, info->regs is writable, and a callback that changed it and answers with
+ * VMI_EVENT_RESPONSE_SET_REGISTERS has the change applied as by drakvuf_set_registers, with a warning. libdrakvuf
+ * does not see what such a plugin writes with LibVMI, so nothing keeps it from colliding with an injection.
  */
-#ifndef LIBDRAKVUF_INTERNAL
+#if !defined(LIBDRAKVUF_INTERNAL) && !defined(DRAKVUF_LEGACY_PLUGIN_API)
 #pragma GCC poison vmi_request_page_fault vmi_set_vcpureg vmi_set_vcpuregs drakvuf_set_vcpu_gprs
 #pragma GCC poison vmi_write vmi_write_va vmi_write_pa vmi_write_ksym
 #pragma GCC poison vmi_write_8 vmi_write_8_va vmi_write_8_pa vmi_write_8_ksym
