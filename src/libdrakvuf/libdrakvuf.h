@@ -845,12 +845,18 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src
 drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     const x86_registers_t* regs);
 #ifdef DRAKVUF_LEGACY_PLUGIN_API
-/* The call drakvuf_set_registers replaced, for plugins that are not ported yet (the callback always sees the change) */
+/*
+ * The call drakvuf_set_registers replaced, for plugins that are not ported yet. The callback sees the change in
+ * info->regs only if it asked for that (immediate).
+ */
 static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     x86_registers_t* regs, bool immediate)
 {
-    (void)immediate;
-    return drakvuf_set_registers(drakvuf, info, regs) == DRAKVUF_MUTATE_OK;
+    x86_registers_t current = *info->regs;
+    bool res = drakvuf_set_registers(drakvuf, info, regs) == DRAKVUF_MUTATE_OK;
+    if (!immediate)
+        *info->regs = current;
+    return res;
 }
 #endif
 #ifdef LIBDRAKVUF_INTERNAL
@@ -983,8 +989,9 @@ typedef enum
  *
  * The legacy-plugin-api build option (DRAKVUF_LEGACY_PLUGIN_API) lifts this for plugins that are not ported yet, at
  * their own risk: these calls compile again, info->regs is writable, and a callback that changed it and answers with
- * VMI_EVENT_RESPONSE_SET_REGISTERS has the change applied as by drakvuf_set_registers, with a warning. libdrakvuf
- * does not see what such a plugin writes with LibVMI, so nothing keeps it from colliding with an injection.
+ * VMI_EVENT_RESPONSE_SET_REGISTERS (a cpuid callback: with any answer) has the change applied as by
+ * drakvuf_set_registers, with a warning. libdrakvuf does not see what such a plugin writes with LibVMI, so nothing
+ * keeps it from colliding with an injection.
  */
 #if !defined(LIBDRAKVUF_INTERNAL) && !defined(DRAKVUF_LEGACY_PLUGIN_API)
 #pragma GCC poison vmi_request_page_fault vmi_set_vcpureg vmi_set_vcpuregs drakvuf_set_vcpu_gprs
