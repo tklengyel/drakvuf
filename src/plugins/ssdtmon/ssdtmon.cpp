@@ -277,6 +277,16 @@ std::unique_ptr<libhook::ManualHook> ssdtmon::register_mem_hook(hook_cb_t callba
 
 /* ----------------------------------------------------- */
 
+/* Reads KiServiceLimit; throws when the read fails, as the other startup checks of the constructor do */
+static void read_kiservicelimit(vmi_instance_t vmi, addr_t va, uint32_t* limit)
+{
+    if ( VMI_FAILURE == vmi_read_32_va(vmi, va, 0, limit) )
+    {
+        PRINT_DEBUG("SSDT plugin can't read the value of KiServiceLimit\n");
+        throw -1;
+    }
+}
+
 ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_t output)
     : pluginex(drakvuf, output), format{output}, offsets(new size_t[__OFFSET_MAX])
 {
@@ -396,7 +406,7 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
     if ( VMI_FAILURE == vmi_translate_kv2p(vmi, kernbase + kiservicetable_rva, &this->kiservicetable) )
         throw -1;
 
-    vmi_read_32_va(vmi, kernbase + kiservicelimit_rva, 0, &this->kiservicelimit);
+    read_kiservicelimit(vmi, kernbase + kiservicelimit_rva, &this->kiservicelimit);
 
     if ( !this->kiservicetable )
     {
