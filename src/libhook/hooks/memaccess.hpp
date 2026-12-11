@@ -141,7 +141,7 @@ public:
     std::shared_ptr<CallResult> params() override;
 
     cb_wrapper_t callback_;
-    drakvuf_trap_t* trap_;
+    drakvuf_trap_t* trap_ = nullptr;
     std::shared_ptr<CallResult> params_;
 
 protected:
