@@ -120,6 +120,12 @@ bool xen_init_interface(xen_interface_t** xen)
 {
     xen_interface_t* _xen = (xen_interface_t*)g_try_malloc0(sizeof(xen_interface_t));
 
+    if ( !_xen )
+    {
+        *xen = NULL;
+        return false;
+    }
+
     _xen->xlw.xc_handle = dlopen ("libxenctrl.so", RTLD_NOW | RTLD_GLOBAL);
 
     if ( !_xen->xlw.xc_handle )
