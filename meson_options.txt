@@ -7,6 +7,8 @@ option('repl', type : 'boolean', value : 'false')
 option('threadsafety', type : 'boolean', value : 'false')
 option('coverage', type : 'boolean', value : 'false')
 option('disable-output-buffering', type : 'boolean', value : 'false')
+# Plugins may change the guest with LibVMI and info->regs directly, as before libdrakvuf's calls for it (see libdrakvuf.h)
+option('legacy-plugin-api', type : 'boolean', value : 'false')
 
 option('plugin-syscalls', type : 'boolean', value : true)
 option('plugin-poolmon', type : 'boolean', value : true)

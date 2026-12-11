@@ -397,10 +397,36 @@ static bool refresh_written_shadow_copies(drakvuf_t drakvuf, struct memcb_pass* 
     return refresh_next_shadow_copy(drakvuf->vmi, pass);
 }
 
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+/*
+ * Legacy plugin API (the legacy-plugin-api build option): the callback changed info->regs itself and answered with
+ * VMI_EVENT_RESPONSE_SET_REGISTERS. The change is asked for as with drakvuf_set_registers, so it is refused in the
+ * same cases; the plugin cannot see a refusal, so each one is reported.
+ */
+static void legacy_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info, const x86_registers_t* before)
+{
+    static bool warned;
+    x86_registers_t asked = *trap_info->regs;
+    *trap_info->regs = *before;
+
+    if (!warned)
+    {
+        warned = true;
+        fprintf(stderr, "[LIBDRAKVUF] WARNING: trap '%s' changes registers through info->regs and"
+            " VMI_EVENT_RESPONSE_SET_REGISTERS (legacy plugin API): it may collide with other plugins and with the"
+            " injector, port it to drakvuf_set_registers\n", trap_info->trap->name ?: "?");
+    }
+    if (drakvuf_set_registers(drakvuf, trap_info, &asked) != DRAKVUF_MUTATE_OK)
+        fprintf(stderr, "[LIBDRAKVUF] WARNING: [%ld] legacy register change of trap '%s' refused\n",
+            trap_info->event_uid, trap_info->trap->name ?: "?");
+}
+#endif
+
 /*
  * Call a trap's callback (every trap type). Its changes in info->regs are undone when it returns, so the other
  * callbacks of the event see the registers of the event: a change it asked for with drakvuf_set_registers waits for
- * the end of the event (apply_registers); one it made without asking is a plugin bug and aborts.
+ * the end of the event (apply_registers); one it made without asking is a plugin bug and aborts (with the legacy
+ * plugin API it is only undone, unless the callback answered with VMI_EVENT_RESPONSE_SET_REGISTERS).
  */
 static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
@@ -409,6 +435,14 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
     drakvuf->set_registers_called[vcpu] = false;
 
     event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+    if ((rsp & VMI_EVENT_RESPONSE_SET_REGISTERS) && !drakvuf->set_registers_called[vcpu] &&
+        memcmp(&before, trap_info->regs, sizeof(before)))
+    {
+        legacy_set_registers(drakvuf, trap_info, &before);
+        rsp = 0;
+    }
+#endif
     if (rsp)
         PRINT_DEBUG("[LIBDRAKVUF] trap '%s' answered with event response flags 0x%x: setting a response directly is"
             " deprecated and ignored (registers change with drakvuf_set_registers)\n",
@@ -418,9 +452,14 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
     {
         if (!drakvuf->set_registers_called[vcpu])
         {
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+            PRINT_DEBUG("[LIBDRAKVUF] trap '%s' changed info->regs without asking for the change: undone\n",
+                trap_info->trap->name ?: "?");
+#else
             fprintf(stderr, "[LIBDRAKVUF] FATAL: trap '%s' changed info->regs without drakvuf_set_registers\n",
                 trap_info->trap->name ?: "?");
             abort();
+#endif
         }
         *trap_info->regs = before;
     }
