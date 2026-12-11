@@ -438,6 +438,15 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
     x86_registers_t before = *trap_info->regs;
     drakvuf->set_registers_called[vcpu] = false;
 
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+    /*
+     * libdrakvuf cannot refuse what a legacy plugin writes with LibVMI, so in a thread the sample's injector owns
+     * the callbacks of the other traps are not called at all (as while the plugins started after the injection)
+     */
+    if (drakvuf_is_foreign_callback(drakvuf, trap_info))
+        return;
+#endif
+
     event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
 #ifdef DRAKVUF_LEGACY_PLUGIN_API
     if (((rsp & VMI_EVENT_RESPONSE_SET_REGISTERS) || trap_info->trap->type == CPUID) &&

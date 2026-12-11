@@ -990,8 +990,9 @@ typedef enum
  * The legacy-plugin-api build option (DRAKVUF_LEGACY_PLUGIN_API) lifts this for plugins that are not ported yet, at
  * their own risk: these calls compile again, info->regs is writable, and a callback that changed it and answers with
  * VMI_EVENT_RESPONSE_SET_REGISTERS (a cpuid callback: with any answer) has the change applied as by
- * drakvuf_set_registers, with a warning. libdrakvuf does not see what such a plugin writes with LibVMI, so nothing
- * keeps it from colliding with an injection.
+ * drakvuf_set_registers, with a warning. libdrakvuf does not see what such a plugin writes with LibVMI, so in such a
+ * build the callbacks of the other traps are not called in a thread the sample's injector owns: no plugin observes
+ * that thread during the injection.
  */
 #if !defined(LIBDRAKVUF_INTERNAL) && !defined(DRAKVUF_LEGACY_PLUGIN_API)
 #pragma GCC poison vmi_request_page_fault vmi_set_vcpureg vmi_set_vcpuregs drakvuf_set_vcpu_gprs
