@@ -152,6 +152,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         fprintf(stderr, "Path to domain socket exceeds %ld characters\n",
             sizeof(qc->sa.sun_path));
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
 
@@ -165,6 +167,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         fprintf(stderr, "Connecting to %s failed - %s\n", qc->sa.sun_path,
             strerror(errno));
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
 
@@ -175,6 +179,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         qc->buf[BUF_SIZE - 1] = '\0'; /* Ensures termination */
         fprintf(stderr, "Fetching QMP greeting banner failed - %s\n", qc->buf);
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
 
@@ -187,6 +193,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         fprintf(stderr, "Write to %s failed - %s\n", qc->sa.sun_path,
             strerror(errno));
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
     /* Check return value */
@@ -196,6 +204,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         fprintf(stderr, "Read from %s failed - %s\n", qc->sa.sun_path,
             strerror(errno));
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
 
@@ -203,6 +213,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     {
         qc->buf[BUF_SIZE - 1] = '\0'; /* Ensures termination */
         fprintf(stderr, "Entering command mode failed, msg: %s\n", qc->buf);
+        close(qc->fd);
+        qc->fd = -1;
         return -1;
     }
 
