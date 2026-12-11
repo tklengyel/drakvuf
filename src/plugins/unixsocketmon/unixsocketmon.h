@@ -117,11 +117,11 @@ class unixsocketmon: public pluginex
 public:
     uint64_t print_max_size;
     addr_t socket_ops;
-    addr_t proto_ops_family;
-    addr_t msghdr_msg_iter;
-    addr_t iov_iter_iov;
-    addr_t iovec_iov_base;
-    addr_t iovec_iov_len;
+    addr_t proto_ops_family = 0;
+    addr_t msghdr_msg_iter = 0;
+    addr_t iov_iter_iov = 0;
+    addr_t iovec_iov_base = 0;
+    addr_t iovec_iov_len = 0;
 
     std::unique_ptr<libhook::SyscallHook> sockethook;
 

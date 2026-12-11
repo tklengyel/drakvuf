@@ -124,10 +124,10 @@ public:
 
 private:
     std::unique_ptr<libhook::SyscallHook> syscall;
-    addr_t eprocess_win32process;
+    addr_t eprocess_win32process = 0;
     //_W32PROCESS offsets
-    size_t gdihandlecountpeak;
-    size_t userhandlecountpeak;
+    size_t gdihandlecountpeak = 0;
+    size_t userhandlecountpeak = 0;
     bool do_final_analysis;
     // assigned from config
     uint16_t gdi_threshold;

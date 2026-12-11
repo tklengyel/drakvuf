@@ -128,7 +128,7 @@ public:
 
     addr_t image_path_name;
     std::string win32k_profile;
-    bool win32k_initialized;
+    bool win32k_initialized = false;
 
     std::unique_ptr<libhook::SyscallHook> load_driver_hook;
     std::unique_ptr<libhook::SyscallHook> create_process_hook;
