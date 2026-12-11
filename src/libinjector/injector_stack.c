@@ -104,6 +104,7 @@
 
 #include <libvmi/libvmi.h>
 #include <libvmi/x86.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
@@ -809,7 +810,7 @@ drakvuf_mutate_status_t inject_setup_stack(
     return res;
 }
 
-drakvuf_mutate_status_t inject_function_call(
+drakvuf_mutate_status_t try_inject_function_call(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     x86_registers_t* regs,
@@ -846,4 +847,24 @@ drakvuf_mutate_status_t inject_function_call(
 done:
     drakvuf_release_vmi(drakvuf);
     return res;
+}
+
+bool inject_function_call(
+    drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info,
+    x86_registers_t* regs,
+    struct argument args[],
+    int nb_args,
+    addr_t function_addr,
+    uint64_t* stack_marker)
+{
+    static bool warned;
+    if (!warned)
+    {
+        warned = true;
+        fprintf(stderr, "[LIBINJECTOR] WARNING: trap '%s' uses the deprecated inject_function_call, which does not tell"
+            " a refused injection from a failed one: port it to try_inject_function_call\n", info->trap->name ?: "?");
+    }
+    return try_inject_function_call(drakvuf, info, regs, args, nb_args, function_addr, stack_marker) ==
+        DRAKVUF_MUTATE_OK;
 }

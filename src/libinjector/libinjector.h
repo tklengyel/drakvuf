@@ -246,7 +246,21 @@ bool setup_stack_locked(drakvuf_t drakvuf,
  * BUSY: another injection holds the thread (a plugin's call, the sample's injector), or another callback of this
  * event already changes the registers. FAILED: the guest memory for the stack could not be written.
  */
-drakvuf_mutate_status_t inject_function_call(
+drakvuf_mutate_status_t try_inject_function_call(
+    drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info,
+    x86_registers_t* regs,
+    struct argument args[],
+    int nb_args,
+    addr_t function_addr,
+    uint64_t* stack_marker) NOEXCEPT;
+
+/*
+ * The call try_inject_function_call replaced, for plugins that are not ported yet: true when the call is injected,
+ * false both when it is refused (BUSY) and when it failed. Warns when it is compiled and, once, when it is used.
+ */
+__attribute__((deprecated("use try_inject_function_call")))
+bool inject_function_call(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     x86_registers_t* regs,
@@ -257,8 +271,8 @@ drakvuf_mutate_status_t inject_function_call(
 
 /*
  * Set up the stack for a call in regs (a copy of the callback's registers, which the plugin then passes to
- * drakvuf_set_registers), for plugins that inject without inject_function_call. BUSY, with the guest untouched: another
- * injection holds the thread, or the registers cannot change in this event.
+ * drakvuf_set_registers), for plugins that inject without try_inject_function_call. BUSY, with the guest untouched:
+ * another injection holds the thread, or the registers cannot change in this event.
  */
 drakvuf_mutate_status_t inject_setup_stack(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,

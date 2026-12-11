@@ -666,7 +666,7 @@ AC_ARG_ENABLE([legacy_plugin_api],
   [legacy_plugin_api="$enableval"],
   [legacy_plugin_api="no"])
 if test x$legacy_plugin_api = xyes; then
-  CPPFLAGS="$CPPFLAGS -DDRAKVUF_LEGACY_PLUGIN_API"
+  CPPFLAGS="$CPPFLAGS -DDRAKVUF_LEGACY_PLUGIN_API -Wno-error=deprecated-declarations"
 fi
 
 AC_ARG_ENABLE([output_buffering],

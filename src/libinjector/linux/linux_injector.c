@@ -184,7 +184,7 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!injector->injection_registered && info->proc_data.pid == injector->target_pid &&
         info->proc_data.tid == injector->target_tid)
     {
-        // Another injection (a plugin's inject_function_call) is in progress there: wait for a later hit
+        // Another injection (a plugin's try_inject_function_call) is in progress there: wait for a later hit
         if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
         {
             PRINT_DEBUG("Thread %u is busy with another injection, waiting for a later hit\n", info->proc_data.tid);

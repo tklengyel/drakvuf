@@ -131,6 +131,8 @@ endif
 # A compiler argument, not config.h: libdrakvuf.h does not include it
 if get_option('legacy-plugin-api')
     add_project_arguments('-DDRAKVUF_LEGACY_PLUGIN_API', language : ['c', 'cpp'])
+    # their deprecated calls (inject_function_call) stay warnings
+    add_project_arguments('-Wno-error=deprecated-declarations', language : ['c', 'cpp'])
 endif
 
 summary({
