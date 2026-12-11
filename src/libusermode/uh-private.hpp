@@ -225,6 +225,13 @@ struct map_view_of_section_result_t : public call_result_t
     addr_t base_address_ptr;
 };
 
+struct access_fault_result_t : public call_result_t
+{
+    access_fault_result_t() : call_result_t(), vaddr() {}
+
+    addr_t vaddr;
+};
+
 struct copy_on_write_result_t : public call_result_t
 {
     copy_on_write_result_t() : call_result_t(), vaddr(), pte(), old_cow_pa() {}
@@ -267,6 +274,13 @@ public:
     };
 
     std::map<vmi_pid_t, module_context_t> proc_ntdll;
+
+    // Pages (VA >> 12) of each process with a hook placed on them. A page can leave its frame and come
+    // back in another one, so MmAccessFault is trapped while there are such pages, to follow them.
+    std::map<vmi_pid_t, std::set<addr_t>> hooked_pages;
+    drakvuf_trap_t* access_fault_trap = nullptr;
+    bool is_hooked_page(vmi_pid_t pid, addr_t vaddr) const;
+    void hooked_pages_changed();
 
     const bool injection_mode;
 

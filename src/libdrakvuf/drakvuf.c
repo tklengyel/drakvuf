@@ -371,7 +371,7 @@ static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
             return 0;
         }
 
-        return inject_trap_pa(drakvuf, trap, pa);
+        return inject_trap_va(drakvuf, trap, drakvuf->kpgd, va, pa);
     }
 
     if (trap->breakpoint.lookup_type == LOOKUP_PID || trap->breakpoint.lookup_type == LOOKUP_NAME)
@@ -431,7 +431,7 @@ static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
                 return 0;
             }
 
-            return inject_trap_pa(drakvuf, trap, trap_pa);
+            return inject_trap_va(drakvuf, trap, dtb, trap->breakpoint.addr, trap_pa);
         }
 
         if (trap->breakpoint.addr_type == ADDR_PA)
@@ -454,7 +454,7 @@ static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
 
             PRINT_DEBUG("Breakpoint VA 0x%" PRIx64" -> PA 0x%" PRIx64 "\n", trap->breakpoint.addr, trap_pa);
 
-            return inject_trap_pa(drakvuf, trap, trap_pa);
+            return inject_trap_va(drakvuf, trap, trap->breakpoint.dtb, trap->breakpoint.addr, trap_pa);
         }
 
         //TODO: ADDR_RVA
@@ -584,6 +584,10 @@ static bool _drakvuf_add_trap(drakvuf_t drakvuf, drakvuf_trap_t* trap)
     }
 
     drakvuf_resume(drakvuf);
+
+    if (ret && trap->type == BREAKPOINT)
+        follow_kernel_breakpoints(drakvuf);
+
     return ret;
 }
 

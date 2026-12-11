@@ -134,6 +134,12 @@ bool inject_trap_mem(drakvuf_t drakvuf,
 bool inject_trap_pa(drakvuf_t drakvuf,
     drakvuf_trap_t* trap,
     addr_t pa);
+bool inject_trap_va(drakvuf_t drakvuf,
+    drakvuf_trap_t* trap,
+    addr_t dtb,
+    addr_t va,
+    addr_t pa);
+void follow_kernel_breakpoints(drakvuf_t drakvuf);
 bool inject_traps_modules(drakvuf_t drakvuf,
     drakvuf_trap_t* trap,
     addr_t list_head,
