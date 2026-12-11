@@ -117,7 +117,7 @@ class objmon: public pluginex
 {
 public:
     output_format_t format;
-    addr_t key_offset;
+    addr_t key_offset = 0;
 
     objmon(drakvuf_t drakvuf, const objmon_config* config, output_format_t output);
     ~objmon();

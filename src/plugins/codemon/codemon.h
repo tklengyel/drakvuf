@@ -168,7 +168,7 @@ public:
     // used for forcing windows to load swapped pages
     event_response_t ki_system_service_handler_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     std::unique_ptr<libhook::SyscallHook> kiSystemServiceHandlerHook;
-    x86_registers_t backup_regs;
+    x86_registers_t backup_regs{};
     std::set<std::pair<vmi_pid_t, uint32_t /*thread_id*/>> pf_in_progress;
 
     // Keeps track of monitored pages. Prevents duplicate traps.
