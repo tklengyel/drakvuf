@@ -459,7 +459,7 @@ static void print_usage()
     );
 }
 
-int main(int argc, char** argv)
+static int run(int argc, char** argv)
 {
     int c;
     int timeout = 0;
@@ -1321,4 +1321,17 @@ int main(int argc, char** argv)
         return drakvuf_exit_code_t::PLUGINS_STOP_TIMEOUT;
     else
         return drakvuf_exit_code_t::SUCCESS;
+}
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return run(argc, argv);
+    }
+    catch (const std::exception& e)
+    {
+        fprintf(stderr, "Fatal error: %s\n", e.what());
+        return 1;
+    }
 }
