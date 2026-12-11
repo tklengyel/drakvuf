@@ -108,6 +108,7 @@
 #include <libusermode/userhook.hpp>
 #include "plugins/plugins.h"
 #include "private.h"
+#include "macos.h"
 
 struct socketmon_config
 {
@@ -122,6 +123,7 @@ public:
     win_build_info_t build{};
     drakvuf_t drakvuf;
     wanted_hooks_t wanted_hooks;
+    std::unique_ptr<macos_socketmon> macos;
 
     drakvuf_trap_t tcpip_trap[2] =
     {

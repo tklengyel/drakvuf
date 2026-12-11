@@ -262,6 +262,8 @@ syscalls::syscalls(drakvuf_t drakvuf, const syscalls_config* config, output_form
     os_t os = drakvuf_get_os_type(drakvuf);
     if (os == VMI_OS_WINDOWS)
         this->_win_syscalls = std::make_unique<win_syscalls>(drakvuf, config, output);
+    else if (os == VMI_OS_OSX)
+        this->_macos_syscalls = std::make_unique<macos_syscalls>(drakvuf, config, output);
     else
         this->_linux_syscalls = std::make_unique<linux_syscalls>(drakvuf, config, output);
 }

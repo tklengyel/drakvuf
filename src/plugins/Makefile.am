@@ -109,8 +109,8 @@ sources =
 if PLUGIN_SYSCALLS
 sources += syscalls/syscalls.cpp
 sources += syscalls/syscalls.h
-sources += syscalls/linux.cpp
-sources += syscalls/linux.h
+sources += syscalls/linux.cpp syscalls/macos.cpp
+sources += syscalls/linux.h syscalls/macos.h
 sources += syscalls/win.cpp
 sources += syscalls/win.h
 sources += syscalls/private.h
@@ -129,6 +129,8 @@ sources += filetracer/filetracer.h
 sources += filetracer/private.h
 sources += filetracer/linux.cpp
 sources += filetracer/linux.h
+sources += filetracer/macos.cpp
+sources += filetracer/macos.h
 sources += filetracer/win.cpp
 sources += filetracer/win.h
 sources += filetracer/win_acl.cpp
@@ -187,6 +189,8 @@ endif
 if PLUGIN_SOCKETMON
 sources += socketmon/socketmon.cpp
 sources += socketmon/socketmon.h
+sources += socketmon/macos.cpp
+sources += socketmon/macos.h
 sources += socketmon/private.h
 endif
 
@@ -198,8 +202,8 @@ endif
 if PLUGIN_PROCMON
 sources += procmon/procmon.cpp
 sources += procmon/procmon.h
-sources += procmon/linux.cpp
-sources += procmon/linux.h
+sources += procmon/linux.cpp procmon/macos.cpp
+sources += procmon/linux.h procmon/macos.h
 sources += procmon/linux_utils.cpp
 sources += procmon/linux_utils.h
 sources += procmon/private.h
@@ -268,6 +272,8 @@ endif
 if PLUGIN_APIMON
 sources += apimon/apimon.cpp
 sources += apimon/apimon.h
+sources += apimon/macos.cpp
+sources += apimon/macos.h
 sources += apimon/crypto.cpp
 sources += apimon/crypto.h
 endif
@@ -293,6 +299,8 @@ sources += procdump2/linux.cpp
 sources += procdump2/linux.h
 sources += procdump2/linux_private.h
 sources += procdump2/linux_coredump.h
+sources += procdump2/macos.cpp
+sources += procdump2/macos.h
 sources += procdump2/writer.cpp
 sources += procdump2/writer.h
 endif
@@ -381,6 +389,8 @@ endif
 if PLUGIN_PTRACEMON
 sources += ptracemon/ptracemon.cpp
 sources += ptracemon/ptracemon.h
+sources += ptracemon/macos.cpp
+sources += ptracemon/macos.h
 sources += ptracemon/private.h
 endif
 
@@ -413,6 +423,8 @@ sources += rebootmon/rebootmon.cpp
 sources += rebootmon/rebootmon.h
 sources += rebootmon/linux.cpp
 sources += rebootmon/linux.h
+sources += rebootmon/macos.cpp
+sources += rebootmon/macos.h
 sources += rebootmon/linux-private.h
 endif
 

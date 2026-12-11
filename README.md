@@ -26,6 +26,7 @@ DRAKVUF currently supports:
  - Windows 7 - 8, both 32 and 64-bit
  - Windows 10 64-bit
  - Linux 2.6.x - 6.x, both 32-bit and 64-bit
+ - macOS 14, 15 and 26, 64-bit Intel only
 
 ## Pre-built Debian packages
 

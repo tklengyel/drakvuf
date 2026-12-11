@@ -159,6 +159,12 @@ event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
 
 ptracemon::ptracemon(drakvuf_t drakvuf, output_format_t output) : pluginex(drakvuf, output)
 {
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        this->macos = std::make_unique<macos_ptracemon>(drakvuf, output);
+        return;
+    }
+
     if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, pt_regs_offsets_name, this->offsets.size(), this->offsets.data()))
     {
         PRINT_DEBUG("[PTRACEMON] Failed to get offsets\n");

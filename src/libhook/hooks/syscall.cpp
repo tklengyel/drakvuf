@@ -195,6 +195,14 @@ drakvuf_trap_t* SyscallHook::createLinuxTrap(drakvuf_t drakvuf, const std::strin
     return trap;
 }
 
+drakvuf_trap_t* SyscallHook::createMacosTrap(drakvuf_t drakvuf, const std::string& syscall_name, uint64_t ttl)
+{
+    auto trap = createLinuxTrap(drakvuf, syscall_name, ttl);
+    if (trap)
+        trap->breakpoint.module = "xnu";
+    return trap;
+}
+
 std::shared_ptr<CallResult> SyscallHook::params()
 {
     return this->params_;

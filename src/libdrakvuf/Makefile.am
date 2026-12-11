@@ -106,11 +106,12 @@ h_sources = libdrakvuf.h libdrakvuf-injector.h json-profile.h json-util.h os.h p
             win.h win-error-codes.h win-exports.h win-handles.h win-offsets.h \
             win-offsets-map.h win-wow-offsets.h win-wow-offsets-map.h \
             ntstatus.h \
-            linux.h linux-exports.h linux-offsets.h linux-offsets-map.h
+            linux.h linux-exports.h linux-offsets.h linux-offsets-map.h \
+            macos.h macos-offsets.h macos-offsets-map.h
 c_sources = drakvuf.c json-profile.c json-util.c os.c vmi.c helper.c \
             win.c win-exports.c win-handles.c win-processes.c win-registry.c \
             win-files.c \
-            linux.c linux-processes.c linux-exports.c
+            linux.c linux-processes.c linux-exports.c macos.c
 
 AM_CPPFLAGS = -I$(top_srcdir)
 # may use the LibVMI calls that libdrakvuf.h poisons for plugins

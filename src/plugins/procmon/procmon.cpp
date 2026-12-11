@@ -111,6 +111,8 @@ procmon::procmon(drakvuf_t drakvuf, const procmon_config* config, output_format_
     auto os = drakvuf_get_os_type(drakvuf);
     if (os == VMI_OS_WINDOWS)
         this->wp = std::make_unique<win_procmon>(drakvuf, output);
+    else if (os == VMI_OS_OSX)
+        this->mp = std::make_unique<macos_procmon>(drakvuf, config, output);
     else
         this->lp = std::make_unique<linux_procmon>(drakvuf, config, output);
 }

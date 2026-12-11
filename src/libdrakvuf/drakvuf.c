@@ -337,9 +337,12 @@ static bool _drakvuf_init_os(drakvuf_t drakvuf)
             if ( !set_os_linux(drakvuf) )
                 drakvuf->os = VMI_OS_UNKNOWN;
             break;
+        case VMI_OS_OSX:
+            if ( !set_os_macos(drakvuf) )
+                drakvuf->os = VMI_OS_UNKNOWN;
+            break;
         case VMI_OS_UNKNOWN: /* fall-through */
         case VMI_OS_FREEBSD: /* fall-through */
-        case VMI_OS_OSX: /* fall-through */
         default:
             break;
     }
@@ -1753,5 +1756,52 @@ void drakvuf_intercept_process_add(drakvuf_t drakvuf, char* process_name, vmi_pi
 
 bool drakvuf_is_ignored_process(drakvuf_t drakvuf, vmi_pid_t pid)
 {
+    if ( drakvuf->context_filter_only && !g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(pid)) )
+        return true;
+
     return g_slist_find(drakvuf->ignored_processes, GUINT_TO_POINTER(pid)) != NULL;
+}
+
+/*
+ * With the list of processes used as a filter, a process is followed when the list selects
+ * it, by name (its path or the last part of it) or by PID, or when its parent is followed:
+ * what a traced program starts is traced too. Returns whether the process is followed.
+ */
+bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* proc_data)
+{
+    if ( !drakvuf->context_filter_only || proc_data->pid <= 0 )
+        return false;
+
+    if ( g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid)) )
+        return true;
+
+    bool followed = g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->ppid));
+    const char* name = proc_data->name ? proc_data->name : "";
+    const char* base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+
+    for (GSList* loop = drakvuf->context_switch_intercept_processes; loop && !followed; loop = loop->next)
+    {
+        intercept_process_t* process = (intercept_process_t*)loop->data;
+        bool same_name = process->name && (!strcmp(process->name, name) || !strcmp(process->name, base));
+        bool same_pid = process->pid == proc_data->pid;
+
+        switch (process->strict)
+        {
+            case MATCH_NAME:
+                followed = same_name;
+                break;
+            case MATCH_PID:
+                followed = same_pid;
+                break;
+            case MATCH_PID_NAME:
+                followed = same_name && same_pid;
+                break;
+        }
+    }
+
+    if ( followed )
+        g_hash_table_add(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid));
+
+    return followed;
 }

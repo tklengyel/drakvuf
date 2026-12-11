@@ -108,6 +108,7 @@
 #include "plugins/plugins_ex.h"
 #include "win.h"
 #include "linux.h"
+#include "macos.h"
 
 #include <memory>
 
@@ -116,6 +117,7 @@ class procmon: public pluginex
 public:
     std::unique_ptr<win_procmon> wp;
     std::unique_ptr<linux_procmon> lp;
+    std::unique_ptr<macos_procmon> mp;
 
     procmon(drakvuf_t drakvuf, const procmon_config* config, output_format_t output);
     ~procmon() = default;

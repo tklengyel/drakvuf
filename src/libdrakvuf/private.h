@@ -287,6 +287,11 @@ struct drakvuf
     // list of processes to be intercepted
     bool enable_cr3_based_interception;
     GSList* context_switch_intercept_processes;
+    // the same list on a macOS guest: the PIDs it selects and their descendants, and the
+    // event that tells a vCPU is switching to another thread
+    bool context_filter_only;
+    GHashTable* context_followed;
+    vmi_event_t context_switch_event;
 
     // list of processes to be ignored
     GSList* ignored_processes;
@@ -457,5 +462,6 @@ int64_t drakvuf_get_current_process_userid(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info);
 
 bool drakvuf_is_ignored_process(drakvuf_t drakvuf, vmi_pid_t pid);
+bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* proc_data);
 
 #endif

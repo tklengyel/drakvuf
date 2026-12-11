@@ -156,6 +156,9 @@ private:
     static auto createLinuxTrap(drakvuf_t drakvuf, const std::string& syscall_name, uint64_t ttl)
     -> drakvuf_trap_t*;
 
+    static auto createMacosTrap(drakvuf_t drakvuf, const std::string& syscall_name, uint64_t ttl)
+    -> drakvuf_trap_t*;
+
 protected:
     /**
      * Hide ctor from users, as we enforce factory function usage.
@@ -181,6 +184,9 @@ auto SyscallHook::create(drakvuf_t drakvuf, const std::string& syscall_name, cb_
             break;
         case VMI_OS_LINUX:
             trap = createLinuxTrap(drakvuf, syscall_name, ttl);
+            break;
+        case VMI_OS_OSX:
+            trap = createMacosTrap(drakvuf, syscall_name, ttl);
             break;
         default:
             PRINT_DEBUG("[LIBHOOK] Failed to create syscall hook for unsupported OS \n");

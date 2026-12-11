@@ -106,6 +106,7 @@
 #include "private.h"
 #include "win/win_utils.h"
 #include "linux/linux_utils.h"
+#include "macos/macos_injector.h"
 
 injector_status_t injector_start_app(
     drakvuf_t drakvuf,
@@ -152,6 +153,19 @@ injector_status_t injector_start_app(
             tid = pid;
 
         return injector_start_app_on_linux(drakvuf,
+                pid,
+                tid,
+                app,
+                method,
+                format,
+                binary_path,
+                args_count,
+                args,
+                injected_pid);
+    }
+    else if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        return injector_start_app_on_macos(drakvuf,
                 pid,
                 tid,
                 app,

@@ -109,6 +109,7 @@
 #include "plugins/output_format.h"
 
 #include "linux.h"
+#include "macos.h"
 #include "win.h"
 
 // external syscalls class
@@ -116,6 +117,7 @@ class syscalls : public pluginex
 {
 public:
     std::unique_ptr<linux_syscalls> _linux_syscalls;
+    std::unique_ptr<macos_syscalls> _macos_syscalls;
     std::unique_ptr<win_syscalls> _win_syscalls;
 
     syscalls(drakvuf_t drakvuf, const syscalls_config* config, output_format_t output);

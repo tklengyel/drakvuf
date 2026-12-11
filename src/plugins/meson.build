@@ -12,6 +12,7 @@ if get_option('plugin-syscalls')
     plugin_sources += 'syscalls/syscalls.cpp'
     plugin_sources += 'syscalls/win.cpp'
     plugin_sources += 'syscalls/linux.cpp'
+    plugin_sources += 'syscalls/macos.cpp'
 
     config_h.set('ENABLE_PLUGIN_SYSCALLS', 1)
 
@@ -35,6 +36,7 @@ endif
 
 if get_option('plugin-apimon')
     plugin_sources += 'apimon/apimon.cpp'
+    plugin_sources += 'apimon/macos.cpp'
     plugin_sources += 'apimon/crypto.cpp'
 
     config_h.set('ENABLE_PLUGIN_APIMON', 1)
@@ -130,6 +132,7 @@ endif
 if get_option('plugin-filetracer')
     plugin_sources += 'filetracer/filetracer.cpp'
     plugin_sources += 'filetracer/linux.cpp'
+    plugin_sources += 'filetracer/macos.cpp'
     plugin_sources += 'filetracer/win.cpp'
     plugin_sources += 'filetracer/win_acl.cpp'
 
@@ -193,6 +196,7 @@ endif
 if get_option('plugin-procmon')
     plugin_sources += 'procmon/procmon.cpp'
     plugin_sources += 'procmon/linux.cpp'
+    plugin_sources += 'procmon/macos.cpp'
     plugin_sources += 'procmon/linux_utils.cpp'
     plugin_sources += 'procmon/win.cpp'
     plugin_sources += 'procmon/winnt.cpp'
@@ -203,6 +207,7 @@ endif
 
 if get_option('plugin-ptracemon')
     plugin_sources += 'ptracemon/ptracemon.cpp'
+    plugin_sources += 'ptracemon/macos.cpp'
 
     config_h.set('ENABLE_PLUGIN_PTRACEMON', 1)
 endif
@@ -240,6 +245,7 @@ endif
 if get_option('plugin-rebootmon')
     plugin_sources += 'rebootmon/rebootmon.cpp'
     plugin_sources += 'rebootmon/linux.cpp'
+    plugin_sources += 'rebootmon/macos.cpp'
 
     config_h.set('ENABLE_PLUGIN_REBOOTMON', 1)
 endif
@@ -265,6 +271,7 @@ endif
 
 if get_option('plugin-socketmon')
     plugin_sources += 'socketmon/socketmon.cpp'
+    plugin_sources += 'socketmon/macos.cpp'
     config_h.set('ENABLE_PLUGIN_SOCKETMON', 1)
 endif
 
@@ -285,6 +292,7 @@ endif
 if get_option('plugin-procdump2')
     plugin_sources += 'procdump2/procdump2.cpp'
     plugin_sources += 'procdump2/linux.cpp'
+    plugin_sources += 'procdump2/macos.cpp'
     plugin_sources += 'procdump2/win.cpp'
     plugin_sources += 'procdump2/writer.cpp'
     deps += dependency('zlib', required: true)

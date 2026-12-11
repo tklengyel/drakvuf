@@ -114,6 +114,7 @@
 #include <glib.h>
 #include <libusermode/userhook.hpp>
 #include "plugins/plugins_ex.h"
+#include "macos.h"
 
 struct apimon_config
 {
@@ -133,6 +134,7 @@ class apimon: public pluginex
 public:
     wanted_hooks_t wanted_hooks;
     std::unordered_map<vmi_pid_t, std::vector<apimon_module>> procs;
+    std::unique_ptr<macos_apimon> macos;
 
     apimon(drakvuf_t drakvuf, const apimon_config* config, output_format_t output);
     ~apimon();

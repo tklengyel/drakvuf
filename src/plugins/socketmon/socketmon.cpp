@@ -914,6 +914,12 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
     : format{output}
     , drakvuf{drakvuf_}
 {
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        this->macos = std::make_unique<macos_socketmon>(drakvuf, output);
+        return;
+    }
+
     if (!drakvuf_are_userhooks_supported(drakvuf))
     {
         PRINT_DEBUG("[SOCKETMON] Usermode hooking not supported.\n");
@@ -1013,6 +1019,9 @@ socketmon::~socketmon()
 
 bool socketmon::stop_impl()
 {
+    if (this->macos)
+        return this->macos->stop();
+
     drakvuf_remove_trap(drakvuf, &this->tcpip_trap[0], nullptr);
     drakvuf_remove_trap(drakvuf, &this->tcpip_trap[1], nullptr);
     return drakvuf_stop_userhooks(drakvuf);

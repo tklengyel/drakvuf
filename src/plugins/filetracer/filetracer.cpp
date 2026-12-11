@@ -114,6 +114,8 @@ filetracer::filetracer(drakvuf_t drakvuf, const filetracer_config* config, outpu
     auto os = drakvuf_get_os_type(drakvuf);
     if (os == VMI_OS_WINDOWS)
         this->wf = std::make_unique<win_filetracer>(drakvuf, config, output);
+    else if (os == VMI_OS_OSX)
+        this->mf = std::make_unique<macos_filetracer>(drakvuf, output);
     else
         this->lf = std::make_unique<linux_filetracer>(drakvuf, output);
 }
