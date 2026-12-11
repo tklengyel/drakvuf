@@ -870,13 +870,13 @@ void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 /*
- * Thread ownership. A thread with an injection in progress (inject_function_call) belongs to it until the injection
- * is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it only when
- * no other injection is in progress there. A callback of another trap in an owned thread ("foreign") still runs and
- * observes the thread, but libdrakvuf refuses every change it makes to it, the same way as a change that collides
- * with another callback of the same event: its calls return DRAKVUF_MUTATE_BUSY (drakvuf_set_registers,
- * drakvuf_request_page_fault, inject_function_call, inject_setup_stack, drakvuf_write, drakvuf_set_vcpu_reg). Plugins
- * need no checks of their own: they handle a refused change like any other one.
+ * Thread ownership. A thread with an injection in progress (try_inject_function_call) belongs to it until the
+ * injection is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it
+ * only when no other injection is in progress there. A callback of another trap in an owned thread ("foreign") still
+ * runs and observes the thread, but libdrakvuf refuses every change it makes to it, the same way as a change that
+ * collides with another callback of the same event: its calls return DRAKVUF_MUTATE_BUSY (drakvuf_set_registers,
+ * drakvuf_request_page_fault, try_inject_function_call, inject_setup_stack, drakvuf_write, drakvuf_set_vcpu_reg).
+ * Plugins need no checks of their own: they handle a refused change like any other one.
  */
 bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 #ifdef LIBDRAKVUF_INTERNAL
