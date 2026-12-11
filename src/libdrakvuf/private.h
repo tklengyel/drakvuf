@@ -291,11 +291,20 @@ struct drakvuf
     uint32_t lazy_disarm_hits;
 };
 
+/* The longest x86 instruction is 15 bytes */
+#define BREAKPOINT_INSN_BYTES 15
+
 struct breakpoint
 {
     addr_t pa;
     drakvuf_trap_t guard, guard2, guard3, guard4;
     bool doubletrap;
+    /*
+     * The bytes the breakpoint was placed on: the instruction at pa is in there (up to the end of the page).
+     * When the guest writes other bytes there, pa may no longer be the start of an instruction.
+     */
+    uint8_t insn[BREAKPOINT_INSN_BYTES];
+    uint8_t insn_len;
 };
 struct memaccess
 {
@@ -358,6 +367,7 @@ struct memcb_pass
     struct remapped_gfn* remapped_gfn;
     vmi_mem_access_t access;
     GSList* traps;
+    uint64_t next_gfn; // the next page's gfn when the write may continue into its shadow copy, else 0
 };
 
 typedef struct intercept_process

@@ -106,6 +106,7 @@
 #include <inttypes.h>
 #include <libvmi/libvmi.h>
 #include <assert.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,63 @@ static bool enum_modules_cb(drakvuf_t dravkuf, const module_info_t* module_info,
     return true;
 }
 
+static uint64_t thread_key(const drakvuf_trap_info_t* info)
+{
+    return (static_cast<uint64_t>(info->attached_proc_data.pid) << 32) | info->attached_proc_data.tid;
+}
+
+/*
+ * Remove the return traps of syscalls that will not come back to their return address. Nothing else removes them,
+ * and such an address is often in memory the program reuses for other code.
+ *
+ * The thread is known to be in user mode, or to come from there, with the stack pointer user_rsp: it has just
+ * returned from a syscall to info->regs->rip (returned), or it is at the entry of a syscall's function. A syscall
+ * it made earlier can only still be in progress if this one is nested in it:
+ *  - a callback or an APC that interrupts a syscall runs further down the user stack;
+ *  - a syscall's function called by another one in the kernel (NtOpenThreadToken calls NtOpenThreadTokenEx) is
+ *    entered with the same user stack pointer and further down the kernel stack than the outermost one; all their
+ *    return traps are on the same address and are hit together.
+ * Every other return trap the thread still has belongs to a syscall that was abandoned.
+ */
+void win_syscalls::drop_abandoned_returns(const drakvuf_trap_info_t* info, addr_t user_rsp, bool returned)
+{
+    auto it = pending_returns.find(thread_key(info));
+    if (it == pending_returns.end())
+        return;
+
+    auto& pending = it->second;
+
+    // At an entry: is it the outermost one, i.e. not below a pending entry with the same user stack pointer?
+    bool outermost = true;
+    if (!returned)
+        for (auto trap : pending)
+        {
+            auto params = get_trap_params<wrapper_t>(trap);
+            if (params->target_rsp == user_rsp && params->kernel_rsp > info->regs->rsp)
+                outermost = false;
+        }
+
+    for (auto trap = pending.begin(); trap != pending.end();)
+    {
+        auto params = get_trap_params<wrapper_t>(*trap);
+        bool abandoned = params->target_rsp < user_rsp;
+
+        if (params->target_rsp == user_rsp)
+            abandoned = returned ? (*trap)->breakpoint.addr != info->regs->rip : outermost;
+
+        if (abandoned)
+        {
+            destroy_trap(*trap);
+            trap = pending.erase(trap);
+        }
+        else
+            ++trap;
+    }
+
+    if (pending.empty())
+        pending_returns.erase(it);
+}
+
 static event_response_t ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     //Loads a pointer to the plugin, which is responsible for the trap
@@ -155,6 +213,16 @@ static event_response_t ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     //Verifies that the params we got above (preset by the previous trap) match the trap_information this cb got called with.
     if (!wr->verify_result_call_params(drakvuf, info))
         return VMI_EVENT_RESPONSE_NONE;
+
+    if (auto it = s->pending_returns.find(thread_key(info)); it != s->pending_returns.end())
+    {
+        auto& pending = it->second;
+        if (auto own = std::find(pending.begin(), pending.end(), info->trap); own != pending.end())
+        {
+            pending.erase(own);
+            s->drop_abandoned_returns(info, wr->target_rsp, true);
+        }
+    }
 
     char exit_status_buf[NTSTATUS_MAX_FORMAT_STR_SIZE] = {0};
     const char* exit_status_str = ntstatus_to_string(ntstatus_t(info->regs->rax));
@@ -379,6 +447,11 @@ static event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (!ret_addr)
         return VMI_EVENT_RESPONSE_NONE;
 
+    addr_t user_rsp = 0;
+    bool from_user = mode == USER_MODE && drakvuf_get_user_rsp(drakvuf, info, &user_rsp);
+    if (from_user)
+        s->drop_abandoned_returns(info, user_rsp, false);
+
     auto trap = s->register_trap<wrapper_t>(info, ret_cb, init_syscall_return_bp);
     if (!trap)
     {
@@ -396,11 +469,11 @@ static event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     auto wr = get_trap_params<wrapper_t>(trap);
 
     //Save the address of the target thread, address of the rsp (this was the rip-address, which we used for construction) and the value of the CR3 register to the params.
-    addr_t user_rsp = 0;
-
-    if (mode == USER_MODE && drakvuf_get_user_rsp(drakvuf, info, &user_rsp))
+    if (from_user)
     {
         wr->set_result_call_params(info, user_rsp);
+        wr->kernel_rsp = info->regs->rsp;
+        s->pending_returns[thread_key(info)].push_back(trap);
         PRINT_DEBUG("[SYSCALLS] set trap with user rsp: %lx, module: %s\n", user_rsp, w->type);
     }
     else

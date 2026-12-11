@@ -203,33 +203,48 @@ void process_free_requests(drakvuf_t drakvuf)
     drakvuf->remove_traps = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, NULL);
 }
 
-/* Re-arm a breakpoint in the refreshed shadow copy of its page */
-static bool reapply_breakpoint(vmi_instance_t vmi, struct memcb_pass* pass, addr_t pa, struct wrapper* s)
+/* Remember the bytes a breakpoint is placed on: the instruction at pa is in there (up to the end of the page) */
+static bool read_breakpoint_insn(vmi_instance_t vmi, addr_t pa, struct breakpoint* breakpoint)
+{
+    breakpoint->insn_len = MIN(BREAKPOINT_INSN_BYTES, VMI_PS_4KB - (pa & VMI_BIT_MASK(0, 11)));
+
+    return VMI_SUCCESS == vmi_read_pa(vmi, pa, breakpoint->insn_len, breakpoint->insn, NULL);
+}
+
+/*
+ * Re-arm a breakpoint in the refreshed shadow copy of its page. page is the guest's page as it is now.
+ */
+static bool reapply_breakpoint(vmi_instance_t vmi, struct memcb_pass* pass, addr_t pa, struct wrapper* s, const uint8_t* page)
 {
     drakvuf_t drakvuf = pass->drakvuf;
-    uint8_t test = 0;
+    const uint8_t* insn = page + (pa & VMI_BIT_MASK(0, 11));
+    uint8_t test = insn[0];
 
-    if ( VMI_FAILURE == vmi_read_8_pa(vmi, pa, &test) )
-    {
-        fprintf(stderr, "Critical error in re-copying remapped gfn\n");
-        drakvuf->interrupted = -1;
-        return 0;
-    }
+    /*
+     * The breakpoint was placed on the first byte of an instruction. Once the guest has written other bytes
+     * there, the address may be anywhere inside whatever is there now (code generated or decrypted at run time
+     * reuses its pages), and the breakpoint byte would corrupt it: the guest would run an instruction with that
+     * byte as part of its operands. The trap itself stays, monitored through the execute permission below.
+     */
+    bool rewritten = memcmp(insn, s->breakpoint.insn, s->breakpoint.insn_len) != 0;
 
-    if ( test == bp )
+    s->breakpoint.doubletrap = (test == bp);
+
+    if ( s->breakpoint.doubletrap && !rewritten )
     {
         PRINT_DEBUG("Double-trap at 0x%lx\n", pa);
-        s->breakpoint.doubletrap = 1;
         return 1;
     }
 
-    s->breakpoint.doubletrap = 0;
+    /* Already monitored through the execute permission: there is no breakpoint byte to write */
+    if ( s->breakpoint.guard.memaccess.access & VMI_MEMACCESS_X )
+        return 1;
 
     /*
-     * If a write was observed near or at a breakpoint we automatically
+     * If a write was observed near or at a breakpoint, or the instruction under it changed, we automatically
      * fall back to memory access permission based monitoring.
      */
-    if ( pass->pa < pa && pass->pa >= pa-14 )
+    if ( rewritten || (pass->pa < pa && pass->pa >= pa-14) )
     {
         PRINT_DEBUG("Write happened near a breakpoint at 0x%lx, switching to mem X-based monitoring\n", pa);
         remove_trap(drakvuf, &s->breakpoint.guard);
@@ -292,7 +307,7 @@ static bool refresh_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
         addr_t pa = GPOINTER_TO_SIZE(loop->data);
         struct wrapper* s = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, loop->data);
 
-        if ( s && !reapply_breakpoint(vmi, pass, pa, s) )
+        if ( s && !reapply_breakpoint(vmi, pass, pa, s, backup) )
             return 0;
 
         loop = loop->next;
@@ -317,6 +332,69 @@ static bool memaccess_has_post_cb(struct wrapper* s, vmi_mem_access_t access)
     }
 
     return false;
+}
+
+/* The longest write of one instruction that is not repeated (a 512-bit store) */
+#define MAX_WRITE_BYTES 64
+
+/*
+ * A write that starts in the last bytes of a page can continue into the next page. The single step that performs
+ * it runs in a view without the write guards, so the guard of that page does not see it and its shadow copy would
+ * keep the old bytes. Returns the gfn of the next page if it has a shadow copy with breakpoints, else 0.
+ */
+static uint64_t write_continues_into(drakvuf_t drakvuf, vmi_event_t* event, addr_t pa)
+{
+    if ( !(event->mem_event.out_access & VMI_MEMACCESS_W) || !event->mem_event.gla_valid ||
+        (pa & VMI_BIT_MASK(0, 11)) + MAX_WRITE_BYTES <= VMI_PS_4KB )
+        return 0;
+
+    addr_t next_va = (event->mem_event.gla & ~VMI_BIT_MASK(0, 11)) + VMI_PS_4KB;
+    addr_t next_pa = 0;
+    if ( VMI_FAILURE == vmi_pagetable_lookup(drakvuf->vmi, event->x86_regs->cr3, next_va, &next_pa) )
+        return 0;
+
+    uint64_t next_gfn = next_pa >> 12;
+    if ( !g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(next_gfn)) )
+        return 0;
+
+    return next_gfn;
+}
+
+/* Refresh the shadow copy of the page a write continued into (write_continues_into) */
+static bool refresh_next_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
+{
+    if ( !pass->next_gfn )
+        return 1;
+
+    /*
+     * How far the write went is not known, so no breakpoint counts as written near (pa is past all of them):
+     * reapply_breakpoint finds the ones whose instruction changed.
+     */
+    struct memcb_pass next =
+    {
+        .drakvuf = pass->drakvuf,
+        .gfn = pass->next_gfn,
+        .pa = ((pass->next_gfn + 1) << 12) - 1,
+    };
+
+    return refresh_shadow_copy(vmi, &next);
+}
+
+/* Refresh the shadow copies of the pages a write went to, after the write was done */
+static bool refresh_written_shadow_copies(drakvuf_t drakvuf, struct memcb_pass* pass)
+{
+    /*
+     * We need to copy the newly written page to the remapped gfn
+     * and reapply all traps. pass->traps is set only for a write to a page
+     * that had breakpoints when the write was intercepted. Use it as that
+     * flag only: the list itself may have been freed since.
+     */
+    if ( pass->traps &&
+        g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn)) &&
+        !refresh_shadow_copy(drakvuf->vmi, pass) )
+        return 0;
+
+    return refresh_next_shadow_copy(drakvuf->vmi, pass);
 }
 
 /* Here we are in singlestep mode already and this is a singlstep cb */
@@ -388,15 +466,7 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
      */
     process_free_requests(drakvuf);
 
-    /*
-     * We need to copy the newly written page to the remapped gfn
-     * and reapply all traps. pass->traps is set only for a write to a page
-     * that had breakpoints when the write was intercepted. Use it as that
-     * flag only: the list itself may have been freed since.
-     */
-    if ( pass->traps &&
-        g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn)) &&
-        !refresh_shadow_copy(drakvuf->vmi, pass) )
+    if ( !refresh_written_shadow_copies(drakvuf, pass) )
     {
         fprintf(stderr, "Failed to refresh shadow copy\n");
         drakvuf->interrupted = 1;
@@ -443,7 +513,7 @@ static event_response_t post_mem_idrx_cb(vmi_instance_t vmi, vmi_event_t* event)
     drakvuf_t drakvuf = pass->drakvuf;
     drakvuf_lock_and_get_vmi(drakvuf);
 
-    if ( !refresh_shadow_copy(vmi, pass) )
+    if ( !refresh_shadow_copy(vmi, pass) || !refresh_next_shadow_copy(vmi, pass) )
     {
         fprintf(stderr, "Failed to refresh shadow copy in IDRX cb\n");
         drakvuf->interrupted = -1;
@@ -630,6 +700,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
         pass->pa = pa;
         pass->traps = (GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(pass->gfn));
         pass->remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns, GSIZE_TO_POINTER(pass->gfn));
+        pass->next_gfn = write_continues_into(drakvuf, event, pa);
 
         event->slat_id = 0;
 
@@ -750,6 +821,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 if ( pass->traps )
                     pass->remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
                             GSIZE_TO_POINTER(pass->gfn));
+                pass->next_gfn = write_continues_into(drakvuf, event, pa);
             }
         }
         else
@@ -1764,11 +1836,12 @@ bool inject_trap_pa(drakvuf_t drakvuf,
     addr_t rpa = (remapped_gfn->r<<12) + (container->breakpoint.pa & VMI_BIT_MASK(0, 11));
     uint8_t test;
 
-    if (VMI_FAILURE == vmi_read_8_pa(vmi, pa, &test))
+    if (!read_breakpoint_insn(vmi, pa, &container->breakpoint))
     {
         PRINT_DEBUG("FAILED TO READ @ 0x%lx !\n", container->breakpoint.pa);
         goto err_exit;
     }
+    test = container->breakpoint.insn[0];
 
     if (test == bp)
     {
