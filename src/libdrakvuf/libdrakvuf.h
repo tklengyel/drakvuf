@@ -844,6 +844,15 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src
  */
 drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     const x86_registers_t* regs);
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+/* The call drakvuf_set_registers replaced, for plugins that are not ported yet (the callback always sees the change) */
+static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+    x86_registers_t* regs, bool immediate)
+{
+    (void)immediate;
+    return drakvuf_set_registers(drakvuf, info, regs) == DRAKVUF_MUTATE_OK;
+}
+#endif
 #ifdef LIBDRAKVUF_INTERNAL
 /*
  * The Windows injector's way to change registers: the general purpose registers and rip of the callback's vCPU are
