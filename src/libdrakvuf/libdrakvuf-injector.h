@@ -147,14 +147,13 @@ bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 
 /*
- * A plugin's chain of changes in a thread (consecutive injected calls, a page fault until it is retried) holds the
- * thread between its steps for DRAKVUF_THREAD_HOLD_USEC after the last one: an exclusive injection (the sample's
- * injector) does not take it meanwhile, and takes it once the hold expires (it has priority: it never waits longer).
- * libdrakvuf and libinjector set the holds themselves; plugins do nothing.
+ * A call a plugin sets up on the thread's stack (inject_setup_stack) is not in the injection table. From the first
+ * one until the plugin's chain of such calls ends, an exclusive injection (the sample's injector) does not take the
+ * thread: it waits for a later hit. The chain ends with the first register change of a callback in that thread that
+ * did not set up another call, i.e. when the plugin puts the thread's registers back. inject_setup_stack reports
+ * the call here; plugins do nothing.
  */
-#define DRAKVUF_THREAD_HOLD_USEC (G_USEC_PER_SEC / 2)
-void drakvuf_hold_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 /* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
 bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 

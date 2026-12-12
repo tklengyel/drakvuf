@@ -416,10 +416,7 @@ static void legacy_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_in
             " may collide with other plugins and with the injector, port it to drakvuf_set_registers\n",
             trap_info->trap->name ?: "?");
     }
-    if (DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, trap_info, &asked))
-        // It may be a step of the plugin's own chain of calls: hold the thread for it, as inject_setup_stack does
-        drakvuf_hold_thread(drakvuf, trap_info);
-    else
+    if (DRAKVUF_MUTATE_OK != drakvuf_set_registers(drakvuf, trap_info, &asked))
         fprintf(stderr, "[LIBDRAKVUF] WARNING: [%ld] legacy register change of trap '%s' refused\n",
             trap_info->event_uid, trap_info->trap->name ?: "?");
 }
@@ -437,6 +434,7 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
     unsigned int vcpu = trap_info->vcpu < MAX_DRAKVUF_VCPU ? trap_info->vcpu : 0;
     drakvuf->set_registers_called[vcpu] = false;
     drakvuf->event_regs_kept[vcpu] = false;
+    drakvuf->stack_call_set_up[vcpu] = false;
 
 #ifdef DRAKVUF_LEGACY_PLUGIN_API
     /*
@@ -2413,7 +2411,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
-    drakvuf->thread_holds = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->stack_call_chains = g_hash_table_new(g_direct_hash, g_direct_equal);
 
     unsigned int i;
     /*
@@ -2678,7 +2676,7 @@ void close_vmi(drakvuf_t drakvuf)
     {
         g_hash_table_destroy(drakvuf->injections_in_progress);
         g_hash_table_destroy(drakvuf->exclusive_injections); // created together
-        g_hash_table_destroy(drakvuf->thread_holds);
+        g_hash_table_destroy(drakvuf->stack_call_chains);
     }
 
     drakvuf->debug = NULL;

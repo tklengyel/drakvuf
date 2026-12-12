@@ -273,6 +273,9 @@ bool inject_function_call(
  * Set up the stack for a call in regs (a copy of the callback's registers, which the plugin then passes to
  * drakvuf_set_registers), for plugins that inject without try_inject_function_call. BUSY, with the guest untouched:
  * another injection holds the thread, or the registers cannot change in this event.
+ * The sample's injector leaves the thread alone from here until the plugin's chain of such calls ends: until a
+ * callback in that thread changes the registers (drakvuf_set_registers) without setting up another call, which is
+ * how the plugin puts the thread's registers back.
  */
 drakvuf_mutate_status_t inject_setup_stack(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
