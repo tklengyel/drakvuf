@@ -295,16 +295,14 @@ struct drakvuf
     x86_registers_t event_regs[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
-    GHashTable* thread_holds;           // key: <pid:tid>, value: until when (monotonic us) a plugin's chain holds it
-    gint64 exclusive_wait_since;        // the exclusive injection's first attempt on a held thread (0: none)
-    gpointer exclusive_wait_key;        // ... and that thread
+    GHashTable* stack_call_chains;      // set of <pid:tid>: a plugin's chain of inject_setup_stack calls runs there
+    bool stack_call_set_up[MAX_DRAKVUF_VCPU]; // the running callback set up such a call
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
     /* Summed up at drakvuf_close */
     uint64_t refused_changes;     // changes refused in threads owned by an injection (drakvuf_foreign_change_refused)
     uint64_t register_collisions; // register changes refused: another callback of the event changed them first
-    uint64_t hold_waits;          // attempts of an exclusive injection that waited for a held thread
-    uint64_t hold_takeovers;      // ... and the ones that took it when the wait ran out
+    uint64_t chain_waits;         // attempts of an exclusive injection that waited for a plugin's chain of calls
     /* Warnings printed once: a legacy plugin changed info->regs, a plugin called inject_function_call */
     bool legacy_regs_warned;
     bool deprecated_inject_warned;
