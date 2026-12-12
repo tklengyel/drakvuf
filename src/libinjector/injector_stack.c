@@ -858,10 +858,8 @@ bool inject_function_call(
     addr_t function_addr,
     uint64_t* stack_marker)
 {
-    static bool warned;
-    if (!warned)
+    if (drakvuf_first_deprecated_inject(drakvuf))
     {
-        warned = true;
         fprintf(stderr, "[LIBINJECTOR] WARNING: trap '%s' uses the deprecated inject_function_call, which does not tell"
             " a refused injection from a failed one: port it to try_inject_function_call\n", info->trap->name ?: "?");
     }

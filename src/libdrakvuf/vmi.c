@@ -406,13 +406,12 @@ static bool refresh_written_shadow_copies(drakvuf_t drakvuf, struct memcb_pass* 
  */
 static void legacy_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info, const x86_registers_t* before)
 {
-    static bool warned;
     x86_registers_t asked = *trap_info->regs;
     *trap_info->regs = *before;
 
-    if (!warned)
+    if (!drakvuf->legacy_regs_warned)
     {
-        warned = true;
+        drakvuf->legacy_regs_warned = true;
         fprintf(stderr, "[LIBDRAKVUF] WARNING: trap '%s' changes registers through info->regs (legacy plugin API): it"
             " may collide with other plugins and with the injector, port it to drakvuf_set_registers\n",
             trap_info->trap->name ?: "?");

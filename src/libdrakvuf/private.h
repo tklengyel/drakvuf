@@ -299,6 +299,9 @@ struct drakvuf
     uint64_t register_collisions; // register changes refused: another callback of the event changed them first
     uint64_t hold_waits;          // attempts of an exclusive injection that waited for a held thread
     uint64_t hold_takeovers;      // ... and the ones that took it when the wait ran out
+    /* Warnings printed once: a legacy plugin changed info->regs, a plugin called inject_function_call */
+    bool legacy_regs_warned;
+    bool deprecated_inject_warned;
     bool enable_active_callback_check;
 
     /* range of the syscall dispatcher's return path (drakvuf_get_syscall_return_point), resolved at first use */

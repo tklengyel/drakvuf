@@ -1576,6 +1576,15 @@ drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_inf
     return res;
 }
 
+bool drakvuf_first_deprecated_inject(drakvuf_t drakvuf)
+{
+    drakvuf_lock_and_get_vmi(drakvuf);
+    bool first = !drakvuf->deprecated_inject_warned;
+    drakvuf->deprecated_inject_warned = true;
+    drakvuf_release_vmi(drakvuf);
+    return first;
+}
+
 status_t drakvuf_mmap_guest_ro(drakvuf_t drakvuf, const access_context_t* ctx, size_t num_pages, void** access_ptrs)
 {
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
