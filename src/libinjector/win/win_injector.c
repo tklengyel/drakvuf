@@ -448,12 +448,6 @@ bool check_int3_trap(injector_t injector, drakvuf_trap_info_t* info)
             info->proc_data.name, info->proc_data.tid, injector->target_tid);
         return false;
     }
-    else if (!injector->target_tid)
-    {
-        PRINT_DEBUG("Target TID not provided by the user, pinning TID to %u\n",
-            info->proc_data.tid);
-        injector->target_tid = info->proc_data.tid;
-    }
 
     if (injector->target_rsp && info->regs->rsp <= injector->target_rsp)
     {
@@ -479,6 +473,7 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (!injector_register_thread(drakvuf, injector, info))
         return VMI_EVENT_RESPONSE_NONE;
 
+    // Without a thread given by the user, the first free one that gets here is taken: the thread is pinned only now
     if (!injector_set_hijacked(injector, info))
         return 0;
 
