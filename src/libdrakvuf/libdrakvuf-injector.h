@@ -151,6 +151,9 @@ bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 /* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
 bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
+/* true the first time it is asked: the deprecation warning of inject_function_call is printed once per drakvuf_t */
+bool drakvuf_first_deprecated_inject(drakvuf_t drakvuf);
+
 #pragma GCC visibility pop
 
 #ifdef __cplusplus
