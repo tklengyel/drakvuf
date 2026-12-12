@@ -859,22 +859,7 @@ static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, dra
     return res;
 }
 #endif
-#ifdef LIBDRAKVUF_INTERNAL
-/*
- * The Windows injector's way to change registers: the general purpose registers and rip of the callback's vCPU are
- * set right away through its Xen context (the rest of the vCPU state stays), not with the event's answer. Xen keeps
- * an answer's registers aside until the vCPU runs again and drops them when the monitor is closed first, which the
- * standalone injector does right after its loop. Same results as drakvuf_set_registers and counts as it for the
- * callback.
- */
-drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
-    const x86_registers_t* regs);
-#endif
-/* The plug-in is called "active" if it injects function call. */
-bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
 /*
  * Thread ownership. A thread with an injection in progress (try_inject_function_call) belongs to it until the
  * injection is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it
@@ -884,21 +869,12 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
  * drakvuf_request_page_fault, try_inject_function_call, inject_setup_stack, drakvuf_write, drakvuf_set_vcpu_reg).
  * Plugins need no checks of their own: they handle a refused change like any other one.
  */
-bool drakvuf_insert_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
-#ifdef LIBDRAKVUF_INTERNAL
-/*
- * A plugin's chain of changes in a thread (consecutive injected calls, a page fault until it is retried) holds the
- * thread between its steps for DRAKVUF_THREAD_HOLD_USEC after the last one: an exclusive injection (the sample's
- * injector) does not take it meanwhile, and takes it once the hold expires (it has priority: it never waits longer).
- * libdrakvuf and libinjector set the holds themselves; plugins do nothing.
- */
-#define DRAKVUF_THREAD_HOLD_USEC (G_USEC_PER_SEC / 2)
-void drakvuf_hold_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-/* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
-bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-#endif
-void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+
+/* The plug-in is called "active" if it injects function call. */
+bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 /*
  * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault, which

@@ -119,6 +119,7 @@
 #include <libvmi/events.h>
 
 #include "libdrakvuf.h"
+#include "libdrakvuf-injector.h"
 #include "vmi.h"
 #include "os.h"
 #include "json-profile.h"
