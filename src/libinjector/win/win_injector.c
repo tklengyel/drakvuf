@@ -205,6 +205,8 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
     if (!injector_set_hijacked(injector, info))
         return 0;
 
+    // The step changes info->regs itself
+    drakvuf_keep_event_registers(drakvuf, info);
     event_response_t event;
     switch (injector->method)
     {
@@ -480,6 +482,8 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (!injector_set_hijacked(injector, info))
         return 0;
 
+    // The step changes info->regs itself
+    drakvuf_keep_event_registers(drakvuf, info);
     event_response_t event;
     switch (injector->method)
     {

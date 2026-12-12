@@ -198,6 +198,8 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     // reset the override on every run
     base_injector->step_override = false;
 
+    // The step changes info->regs itself
+    drakvuf_keep_event_registers(drakvuf, info);
     event_response_t event = 0;
     switch (injector->method)
     {

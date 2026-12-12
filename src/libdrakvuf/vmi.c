@@ -426,16 +426,17 @@ static void legacy_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_in
 #endif
 
 /*
- * Call a trap's callback (every trap type). Its changes in info->regs are undone when it returns, so the other
- * callbacks of the event see the registers of the event: a change it asked for with drakvuf_set_registers waits for
- * the end of the event (apply_registers); one it made without asking is a plugin bug and aborts (with the legacy
- * plugin API it is only undone, unless legacy_set_registers takes it for a request).
+ * Call a trap's callback (every trap type). The other callbacks of the event see the registers of the event: a
+ * change the callback asked for with drakvuf_set_registers waits for the end of the event (apply_registers), and
+ * info->regs, where the callback saw it, get the values back that drakvuf_set_registers kept (nothing is copied for
+ * a callback that changes no registers). With the legacy plugin API a callback may change info->regs itself: that is
+ * undone, unless legacy_set_registers takes it for a request.
  */
 static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
 {
     unsigned int vcpu = trap_info->vcpu < MAX_DRAKVUF_VCPU ? trap_info->vcpu : 0;
-    x86_registers_t before = *trap_info->regs;
     drakvuf->set_registers_called[vcpu] = false;
+    drakvuf->event_regs_kept[vcpu] = false;
 
 #ifdef DRAKVUF_LEGACY_PLUGIN_API
     /*
@@ -444,6 +445,7 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
      */
     if (drakvuf_is_foreign_callback(drakvuf, trap_info))
         return;
+    x86_registers_t before = *trap_info->regs;
 #endif
 
     event_response_t rsp = trap_info->trap->cb(drakvuf, trap_info);
@@ -460,24 +462,18 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
             " deprecated and ignored (registers change with drakvuf_set_registers)\n",
             trap_info->trap->name ?: "?", (unsigned int)rsp);
 
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
     if (memcmp(&before, trap_info->regs, sizeof(before)))
     {
         if (!drakvuf->set_registers_called[vcpu])
-        {
-#ifdef DRAKVUF_LEGACY_PLUGIN_API
             PRINT_DEBUG("[LIBDRAKVUF] trap '%s' changed info->regs without asking for the change: undone\n",
                 trap_info->trap->name ?: "?");
-#else
-            // A bug of the plugin: a debug build also ends the loop (an orderly exit; the guest goes on)
-            fprintf(stderr, "[LIBDRAKVUF] ERROR: trap '%s' changed info->regs without drakvuf_set_registers:"
-                " undone\n", trap_info->trap->name ?: "?");
-#ifdef DRAKVUF_DEBUG
-            drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
-#endif
-#endif
-        }
         *trap_info->regs = before;
     }
+#else
+    if (drakvuf->event_regs_kept[vcpu])
+        *trap_info->regs = drakvuf->event_regs[vcpu];
+#endif
 }
 
 /*
