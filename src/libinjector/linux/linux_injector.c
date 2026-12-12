@@ -180,9 +180,26 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!check_userspace_int3_trap(injector, info))
         return VMI_EVENT_RESPONSE_NONE;
 
+    // Own the target thread from its first injected step: plugins keep observing it, but cannot change it
+    if (!injector->injection_registered && info->proc_data.pid == injector->target_pid &&
+        info->proc_data.tid == injector->target_tid)
+    {
+        // Another injection (a plugin's try_inject_function_call) is in progress there: wait for a later hit
+        if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
+        {
+            PRINT_DEBUG("Thread %u is busy with another injection, waiting for a later hit\n", info->proc_data.tid);
+            return VMI_EVENT_RESPONSE_NONE;
+        }
+        injector->injection_registered = true;
+        injector->injection_reg_pid = info->proc_data.pid;
+        injector->injection_reg_tid = info->proc_data.tid;
+    }
+
     // reset the override on every run
     base_injector->step_override = false;
 
+    // The step changes info->regs itself
+    drakvuf_keep_event_registers(drakvuf, info);
     event_response_t event = 0;
     switch (injector->method)
     {
@@ -217,7 +234,7 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!base_injector->step_override)
         base_injector->step += 1;
 
-    return event;
+    return handle_gprs_registers(drakvuf, info, event, false);
 }
 
 static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -421,6 +438,15 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     drakvuf_remove_trap(drakvuf, &trap_exit, NULL);
     // the target thread may never have made a system call
     remove_wait_trap(drakvuf, injector, &trap);
+
+    if (injector->injection_registered)
+    {
+        drakvuf_trap_info_t reg_info = { 0 };
+        reg_info.proc_data.pid = injector->injection_reg_pid;
+        reg_info.proc_data.tid = injector->injection_reg_tid;
+        drakvuf_remove_exclusive_injection(drakvuf, &reg_info, injector);
+        injector->injection_registered = false;
+    }
 
     if (SIGDRAKVUFTIMEOUT == drakvuf_is_interrupted(drakvuf))
         injector->rc = INJECTOR_TIMEOUTED;

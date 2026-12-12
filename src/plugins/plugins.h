@@ -128,6 +128,9 @@
 #if defined(LIBDRAKVUF_PRIVATE_GUARD)
 #error You should never include libdrakvuf/private.h in a plugin
 #endif
+#if defined(LIBDRAKVUF_INJECTOR_GUARD)
+#error You should never include libdrakvuf/libdrakvuf-injector.h in a plugin
+#endif
 
 enum dump_compression_t
 {

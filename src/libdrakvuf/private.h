@@ -119,6 +119,7 @@
 #include <libvmi/events.h>
 
 #include "libdrakvuf.h"
+#include "libdrakvuf-injector.h"
 #include "vmi.h"
 #include "os.h"
 #include "json-profile.h"
@@ -165,6 +166,14 @@ struct bitfield
     size_t end_bit;
 };
 typedef struct bitfield* bitfield_t;
+
+/*
+ * A callback of another trap in a thread owned by an exclusive injection ("foreign", see libdrakvuf.h): libdrakvuf
+ * refuses its changes to the thread, and drakvuf_foreign_change_refused reports one (debug output only: it is an
+ * expected outcome, not a plugin bug).
+ */
+bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void drakvuf_foreign_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const char* what);
 
 struct drakvuf
 {
@@ -275,8 +284,28 @@ struct drakvuf
      * 2. One plug-in injects function call and other one reads modified registers.
      */
     bool vmi_response_set_registers[MAX_DRAKVUF_VCPU];
+    /* The running callback called drakvuf_set_registers (accepted or not) */
+    bool set_registers_called[MAX_DRAKVUF_VCPU];
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
+    /*
+     * info->regs as the event had them, kept by the first change the running callback makes there (the change it
+     * asked for is shown to it): call_trap_cb puts them back for the other callbacks of the event
+     */
+    bool event_regs_kept[MAX_DRAKVUF_VCPU];
+    x86_registers_t event_regs[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
+    GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
+    GHashTable* stack_call_chains;      // set of <pid:tid>: a plugin's chain of inject_setup_stack calls runs there
+    bool stack_call_set_up[MAX_DRAKVUF_VCPU]; // the running callback set up such a call
+    /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
+    bool page_fault_pending[MAX_DRAKVUF_VCPU];
+    /* Summed up at drakvuf_close */
+    uint64_t refused_changes;     // changes refused in threads owned by an injection (drakvuf_foreign_change_refused)
+    uint64_t register_collisions; // register changes refused: another callback of the event changed them first
+    uint64_t chain_waits;         // attempts of an exclusive injection that waited for a plugin's chain of calls
+    /* Warnings printed once: a legacy plugin changed info->regs, a plugin called inject_function_call */
+    bool legacy_regs_warned;
+    bool deprecated_inject_warned;
     bool enable_active_callback_check;
 
     /* range of the syscall dispatcher's return path (drakvuf_get_syscall_return_point), resolved at first use */

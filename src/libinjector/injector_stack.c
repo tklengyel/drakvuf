@@ -104,6 +104,7 @@
 
 #include <libvmi/libvmi.h>
 #include <libvmi/x86.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
@@ -780,6 +781,74 @@ bool setup_stack(
     return setup_stack_marked(drakvuf, regs, args, nb_args, NULL);
 }
 
+/* Another injection holds the thread (its own traps excepted), or this is a foreign callback */
+static bool thread_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    void* injection = drakvuf_lookup_injection(drakvuf, info);
+    return injection && injection != info->trap;
+}
+
+drakvuf_mutate_status_t inject_setup_stack(
+    drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info,
+    x86_registers_t* regs,
+    struct argument args[],
+    int nb_args)
+{
+    drakvuf_mutate_status_t res = DRAKVUF_MUTATE_FAILED;
+    drakvuf_lock_and_get_vmi(drakvuf);
+    // Also when the registers cannot change in this event: the call could not start, leave the stack alone
+    if (thread_busy(drakvuf, info) || drakvuf_registers_busy(drakvuf, info))
+        res = DRAKVUF_MUTATE_BUSY;
+    else if (setup_stack_marked(drakvuf, regs, args, nb_args, NULL))
+    {
+        // The plugin's own call runs outside the injection table: the thread is in its chain of calls from now on
+        drakvuf_stack_call_set_up(drakvuf, info);
+        res = DRAKVUF_MUTATE_OK;
+    }
+    drakvuf_release_vmi(drakvuf);
+    return res;
+}
+
+drakvuf_mutate_status_t try_inject_function_call(
+    drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info,
+    x86_registers_t* regs,
+    struct argument args[],
+    int nb_args,
+    addr_t function_addr,
+    uint64_t* stack_marker)
+{
+    drakvuf_mutate_status_t res = DRAKVUF_MUTATE_BUSY;
+    drakvuf_lock_and_get_vmi(drakvuf);
+
+    // One injection per thread at a time (an exclusive injection holds the thread too)
+    if (drakvuf_lookup_injection(drakvuf, info))
+        goto done;
+
+    if (!setup_stack_marked(drakvuf, regs, args, nb_args, stack_marker))
+    {
+        res = DRAKVUF_MUTATE_FAILED;
+        goto done;
+    }
+
+    regs->rip = function_addr;
+    // Refused only when the registers cannot change now: a foreign callback, or another callback of this event.
+    // The caller keeps seeing the registers of the event in info->regs (the injected call starts when it returns).
+    x86_registers_t current = *info->regs;
+    drakvuf_mutate_status_t set = drakvuf_set_registers(drakvuf, info, regs);
+    *info->regs = current;
+    if (DRAKVUF_MUTATE_OK != set)
+        goto done;
+
+    drakvuf_insert_injection(drakvuf, info);
+    res = DRAKVUF_MUTATE_OK;
+
+done:
+    drakvuf_release_vmi(drakvuf);
+    return res;
+}
+
 bool inject_function_call(
     drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
@@ -789,28 +858,11 @@ bool inject_function_call(
     addr_t function_addr,
     uint64_t* stack_marker)
 {
-    drakvuf_lock_and_get_vmi(drakvuf);
-
-    if (drakvuf_lookup_injection(drakvuf, info))
+    if (drakvuf_first_deprecated_inject(drakvuf))
     {
-        drakvuf_release_vmi(drakvuf);
-        return false;
+        fprintf(stderr, "[LIBINJECTOR] WARNING: trap '%s' uses the deprecated inject_function_call, which does not tell"
+            " a refused injection from a failed one: port it to try_inject_function_call\n", info->trap->name ?: "?");
     }
-
-    if (!setup_stack_marked(drakvuf, regs, args, nb_args, stack_marker))
-    {
-        drakvuf_release_vmi(drakvuf);
-        return false;
-    }
-
-    regs->rip = function_addr;
-    if (!drakvuf_vmi_response_set_gpr_registers(drakvuf, info, regs, false))
-    {
-        drakvuf_release_vmi(drakvuf);
-        return false;
-    }
-
-    drakvuf_insert_injection(drakvuf, info);
-    drakvuf_release_vmi(drakvuf);
-    return true;
+    return DRAKVUF_MUTATE_OK ==
+        try_inject_function_call(drakvuf, info, regs, args, nb_args, function_addr, stack_marker);
 }

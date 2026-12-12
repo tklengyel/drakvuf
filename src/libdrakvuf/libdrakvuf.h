@@ -228,7 +228,12 @@ typedef struct drakvuf_trap_info
     proc_data_t proc_data ; /* Current owning process data */
     proc_data_t attached_proc_data ; /* Current attached process data */
     addr_t trap_pa;
+#if defined(LIBDRAKVUF_INTERNAL) || defined(DRAKVUF_LEGACY_PLUGIN_API)
     x86_registers_t* regs;
+#else
+    /* Read-only for plugins: registers change only through drakvuf_set_registers (a copy, changed and passed there) */
+    const x86_registers_t* regs;
+#endif
     drakvuf_trap_t* trap;
     uint64_t event_uid; /* Unique sequential event identifier */
     union
@@ -811,22 +816,90 @@ addr_t drakvuf_get_function_return_address(drakvuf_t drakvuf, drakvuf_trap_info_
 bool drakvuf_get_pid_from_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t handle, vmi_pid_t* pid) NOEXCEPT;
 bool drakvuf_get_tid_from_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t handle, uint32_t* tid) NOEXCEPT;
 
-bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* regs) NOEXCEPT;
-void drakvuf_copy_gpr_registers(x86_registers_t* dst, x86_registers_t* src);
-/* This function is used to delay registers modification on injections.
- * This fixes two issues:
- * 1. Two plug-ins injects function call or modify registers.
- * 2. One plug-in injects function call and other one reads modified registers.
+/*
+ * Result of a change a trap callback asks for in the guest: its registers, an injected call, a page fault, a memory
+ * or vCPU register write.
  */
-bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf,
-    drakvuf_trap_info_t* info,
-    x86_registers_t* regs,
-    bool immediate);
+typedef enum
+{
+    DRAKVUF_MUTATE_OK,
+    DRAKVUF_MUTATE_BUSY,   /* refused for now, nothing changed: the thread belongs to another injection (see "Thread
+                              ownership" below), or another callback of this event made such a change already; try
+                              again on a later hit */
+    DRAKVUF_MUTATE_FAILED,
+} drakvuf_mutate_status_t;
+
+#if defined(LIBDRAKVUF_INTERNAL) || defined(DRAKVUF_LEGACY_PLUGIN_API)
+/* Deprecated in plugins (legacy builds only): it sets the registers at once, whoever owns the thread */
+bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* regs) NOEXCEPT;
+#endif
+void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src);
+/*
+ * Change the general purpose registers (and rip) of the callback's vCPU. The change is applied when the event
+ * returns, once per vCPU and event; the rest of the callback sees it in info->regs, the other callbacks of the event
+ * see the registers as they were. This is the only way a trap callback changes registers: info->regs is read-only
+ * for plugins (they change a copy and pass it here), and the value a callback returns is ignored (returning anything
+ * but VMI_EVENT_RESPONSE_NONE is deprecated and only leaves a debug message).
+ * BUSY: refused, nothing changes (a foreign callback: the thread belongs to an injection; or another callback of
+ * this event changes the registers already). The refusals are counted and summed up when DRAKVUF exits.
+ * A change made in the event that ends the loop (drakvuf_interrupt, e.g. the injector's last step) is in place when
+ * the loop returns.
+ */
+drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+    const x86_registers_t* regs);
+#ifdef DRAKVUF_LEGACY_PLUGIN_API
+/*
+ * The call drakvuf_set_registers replaced, for plugins that are not ported yet. The callback sees the change in
+ * info->regs only if it asked for that (immediate).
+ */
+static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
+    x86_registers_t* regs, bool immediate)
+{
+    x86_registers_t current = *info->regs;
+    bool res = DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, regs);
+    if (!immediate)
+        *info->regs = current;
+    return res;
+}
+#endif
+
+/*
+ * Thread ownership. A thread with an injection in progress (try_inject_function_call) belongs to it until the
+ * injection is removed; an exclusive injection (the sample's injector) owns it for the whole injection and takes it
+ * only when no other injection is in progress there. A callback of another trap in an owned thread ("foreign") still
+ * runs and observes the thread, but libdrakvuf refuses every change it makes to it, the same way as a change that
+ * collides with another callback of the same event: its calls return DRAKVUF_MUTATE_BUSY (drakvuf_set_registers,
+ * drakvuf_request_page_fault, try_inject_function_call, inject_setup_stack, drakvuf_write, drakvuf_set_vcpu_reg).
+ * Plugins need no checks of their own: they handle a refused change like any other one.
+ */
+
 /* The plug-in is called "active" if it injects function call. */
 bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
+/*
+ * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault, which
+ * plugins cannot use: it is poisoned below).
+ * BUSY: the thread belongs to another injection, or this event's vCPU already has a page fault pending (a second
+ * one would fail with EBUSY in Xen).
+ */
+drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t va,
+    uint32_t error_code);
+
+/*
+ * Guest memory and vCPU register writes for plugins (LibVMI's vmi_write* and vmi_set_vcpureg* are poisoned below).
+ * info is the callback the write comes from; BUSY when it is refused (a foreign callback: the thread belongs to an
+ * injection), FAILED when the write itself fails. info may be NULL only outside trap callbacks (e.g. a plugin's
+ * constructor): a write inside a callback without its info is refused (FAILED), and a debug build ends the loop.
+ */
+drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
+    size_t count, const void* buf);
+/* Set a register of the callback's vCPU right away (vmi_set_vcpureg) */
+drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_info_t* info, reg_t reg, uint64_t value);
+/* Map guest pages read-only (vmi_mmap_guest with PROT_READ; a writable mapping is not available to plugins) */
+status_t drakvuf_mmap_guest_ro(drakvuf_t drakvuf, const access_context_t* ctx, size_t num_pages, void** access_ptrs);
 
 #define DRAKVUF_IPT_BRANCH_EN (1 << 0)
 #define DRAKVUF_IPT_TRACE_OS  (1 << 1)
@@ -885,6 +958,35 @@ typedef enum
 
 #ifdef __cplusplus
 }
+#endif
+
+/*
+ * Plugins change the guest only through libdrakvuf (see "Thread ownership" above), which knows who owns the thread:
+ * LibVMI's calls that change guest memory, vCPU state, events, views or the VM itself do not compile outside
+ * libdrakvuf and libinjector (built with LIBDRAKVUF_INTERNAL).
+ *
+ * The legacy-plugin-api build option (DRAKVUF_LEGACY_PLUGIN_API) lifts this for plugins that are not ported yet, at
+ * their own risk: these calls compile again, info->regs is writable, and a callback that changed it and answers with
+ * VMI_EVENT_RESPONSE_SET_REGISTERS (a cpuid callback: with any answer) has the change applied as by
+ * drakvuf_set_registers, with a warning. libdrakvuf does not see what such a plugin writes with LibVMI, so in such a
+ * build the callbacks of the other traps are not called in a thread the sample's injector owns: no plugin observes
+ * that thread during the injection.
+ */
+#if !defined(LIBDRAKVUF_INTERNAL) && !defined(DRAKVUF_LEGACY_PLUGIN_API)
+#pragma GCC poison vmi_request_page_fault vmi_set_vcpureg vmi_set_vcpuregs drakvuf_set_vcpu_gprs
+#pragma GCC poison vmi_write vmi_write_va vmi_write_pa vmi_write_ksym
+#pragma GCC poison vmi_write_8 vmi_write_8_va vmi_write_8_pa vmi_write_8_ksym
+#pragma GCC poison vmi_write_16 vmi_write_16_va vmi_write_16_pa vmi_write_16_ksym
+#pragma GCC poison vmi_write_32 vmi_write_32_va vmi_write_32_pa vmi_write_32_ksym
+#pragma GCC poison vmi_write_64 vmi_write_64_va vmi_write_64_pa vmi_write_64_ksym
+#pragma GCC poison vmi_write_addr vmi_write_addr_va vmi_write_addr_pa vmi_write_addr_ksym
+#pragma GCC poison vmi_mmap_guest vmi_mmap_guest_pa vmi_mmap_guest_pfns
+#pragma GCC poison vmi_pause_vm vmi_resume_vm vmi_destroy
+#pragma GCC poison vmi_register_event vmi_clear_event vmi_swap_events vmi_step_event
+#pragma GCC poison vmi_set_mem_event vmi_set_mem_event_range
+#pragma GCC poison vmi_toggle_single_step_vcpu vmi_stop_single_step_vcpu vmi_shutdown_single_step
+#pragma GCC poison vmi_slat_create vmi_slat_destroy vmi_slat_switch vmi_slat_change_gfn vmi_slat_control
+#pragma GCC poison vmi_slat_set_domain_state
 #endif
 
 #endif
