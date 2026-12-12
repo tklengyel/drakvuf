@@ -131,6 +131,13 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
     const x86_registers_t* regs);
 
 /*
+ * The injection steps change info->regs themselves before they ask for the change: called first, it keeps the
+ * registers of the event, which the other callbacks of the event see again once this one returns (libdrakvuf does
+ * not copy them for every callback; drakvuf_set_registers keeps them on its own).
+ */
+void drakvuf_keep_event_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
+/*
  * The thread belongs to an injection (the sample's injector) until drakvuf_remove_exclusive_injection. owner is the
  * data of the injection's traps: any of its traps is the owner, also one created later. It takes the thread only
  * when no other injection is in progress there and no other callback of this event changed it (false: try again

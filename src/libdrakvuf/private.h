@@ -287,6 +287,12 @@ struct drakvuf
     /* The running callback called drakvuf_set_registers (accepted or not) */
     bool set_registers_called[MAX_DRAKVUF_VCPU];
     x86_registers_t regs_modified[MAX_DRAKVUF_VCPU];
+    /*
+     * info->regs as the event had them, kept by the first change the running callback makes there (the change it
+     * asked for is shown to it): call_trap_cb puts them back for the other callbacks of the event
+     */
+    bool event_regs_kept[MAX_DRAKVUF_VCPU];
+    x86_registers_t event_regs[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
     GHashTable* thread_holds;           // key: <pid:tid>, value: until when (monotonic us) a plugin's chain holds it

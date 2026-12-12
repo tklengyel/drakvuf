@@ -1206,6 +1206,17 @@ void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src
     dst->rip = src->rip;
 }
 
+void drakvuf_keep_event_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    drakvuf_lock_and_get_vmi(drakvuf);
+    if (info->vcpu < MAX_DRAKVUF_VCPU && !drakvuf->event_regs_kept[info->vcpu])
+    {
+        drakvuf->event_regs[info->vcpu] = *info->regs;
+        drakvuf->event_regs_kept[info->vcpu] = true;
+    }
+    drakvuf_release_vmi(drakvuf);
+}
+
 drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     const x86_registers_t* regs)
 {
@@ -1231,6 +1242,7 @@ drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_in
         drakvuf->vmi_response_set_registers[info->vcpu] = true;
         drakvuf_copy_gpr_registers(&drakvuf->regs_modified[info->vcpu], regs);
         // The rest of the callback sees the change (undone for the other callbacks when it returns)
+        drakvuf_keep_event_registers(drakvuf, info);
         drakvuf_copy_gpr_registers(info->regs, regs);
         res = DRAKVUF_MUTATE_OK;
     }
@@ -1265,6 +1277,7 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
     else
     {
         // The rest of the callback sees the change (undone for the other callbacks when it returns)
+        drakvuf_keep_event_registers(drakvuf, info);
         drakvuf_copy_gpr_registers(info->regs, regs);
         res = DRAKVUF_MUTATE_OK;
     }
