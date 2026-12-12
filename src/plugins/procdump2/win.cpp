@@ -401,11 +401,9 @@ event_response_t win_procdump2::dispatcher(drakvuf_trap_info_t* info)
         return VMI_EVENT_RESPONSE_NONE;
     }
 
-    this->restored_rsp = 0;
     if (auto ctx = continues_task(info))
     {
         dispatch_active(info, ctx);
-        this->restored_rsp = 0;
         return VMI_EVENT_RESPONSE_NONE;
     }
 
@@ -795,7 +793,7 @@ void win_procdump2::dispatch_active_lookup_process(drakvuf_trap_info_t* info,
     else if (ctx->need_suspend)
     {
         PROCDUMP2_DEBUG_CTX(info, ctx, "Suspend target process");
-        suspend(info, ctx, ctx->working);
+        suspend(info, ctx, ctx->working, ctx->working.regs.rsp);
         ctx->stage(procdump_stage::suspend);
         ctx->need_suspend = false;
     }
@@ -1209,7 +1207,7 @@ void win_procdump2::dispatch_new_do_suspend(drakvuf_trap_info_t* info,
         PROCDUMP2_DEBUG_CTX(info, ctx, "Suspend self-terminating");
         memcpy(&ctx->target.regs, info->regs, sizeof(x86_registers_t));
         ctx->need_suspend = false;
-        suspend(info, ctx, ctx->target);
+        suspend(info, ctx, ctx->target, info->regs->rsp);
         ctx->stage(procdump_stage::suspend);
     }
 }
@@ -1282,7 +1280,7 @@ bool win_procdump2::dispatch_target_wakeup_default(drakvuf_trap_info_t* info,
             "(retries %d)"
             , ctx->target_suspend_count
         );
-        suspend(info, ctx, ctx->target);
+        suspend(info, ctx, ctx->target, info->regs->rsp);
     }
     else
     {
@@ -1314,12 +1312,23 @@ void win_procdump2::allocate_pool_or_start_copy(
     }
 }
 
+/*
+ * The registers an injected call of the task's working thread starts from: the callback's, with the stack pointer the
+ * thread had when it took the task (store_worker). Every call of the task starts from that stack, not from where
+ * the previous injected call returned: lots of injections could exhaust the kernel stack otherwise.
+ */
+static void worker_injection_regs(drakvuf_trap_info_t* info, const win_procdump2_ctx& ctx, x86_registers_t* regs)
+{
+    memcpy(regs, info->regs, sizeof(x86_registers_t));
+    regs->rsp = ctx.working.regs.rsp;
+}
+
 void win_procdump2::allocate_pool(
     drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     std::array<argument, 3> args{};
     init_int_argument(&args[0], 0); // NonPagedPool
@@ -1343,7 +1352,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx, addr_t addr, size_t size)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     uint64_t read_bytes = 0;
     std::array<argument, 7> args{};
@@ -1374,7 +1383,7 @@ void win_procdump2::copy_memory(drakvuf_trap_info_t* info,
 void win_procdump2::get_irql(drakvuf_trap_info_t* info, std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     // TODO We should check if CR8 probing would be sufficient and leave comment here.
     if (DRAKVUF_MUTATE_OK != try_inject_function_call(drakvuf, info, &regs, nullptr, 0, current_irql_va, ctx->working.set_stack_marker()))
@@ -1394,7 +1403,7 @@ void win_procdump2::lookup_process(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     std::array<argument, 2> args{};
     addr_t process = 0;
@@ -1422,7 +1431,7 @@ void win_procdump2::deref_process(drakvuf_trap_info_t* info,
     g_assert(ctx->referenced_process_base);
 
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     std::array<argument, 1> args{};
 
@@ -1445,7 +1454,7 @@ void win_procdump2::resume(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> ctx)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    worker_injection_regs(info, *ctx, &regs);
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], ctx->target_process_base());
@@ -1472,10 +1481,12 @@ void win_procdump2::resume(drakvuf_trap_info_t* info,
  */
 void win_procdump2::suspend(drakvuf_trap_info_t* info,
     std::shared_ptr<win_procdump2_ctx> task_ctx,
-    return_ctx& ret_ctx)
+    return_ctx& ret_ctx,
+    addr_t rsp)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    memcpy(&regs, info->regs, sizeof(x86_registers_t));
+    regs.rsp = rsp;
 
     std::array<argument, 1> args{};
     init_int_argument(&args[0], task_ctx->target_process_base());
@@ -1499,7 +1510,7 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
     uint16_t msec)
 {
     x86_registers_t regs;
-    injection_regs(info, &regs);
+    memcpy(&regs, info->regs, sizeof(x86_registers_t));
 
     std::array<argument, 3> args{};
     int64_t interval = -10000 * static_cast<int64_t>(msec);
@@ -1523,13 +1534,6 @@ void win_procdump2::delay_execution(drakvuf_trap_info_t* info,
 /*****************************************************************************
  *                                 Routines                                  *
  *****************************************************************************/
-
-void win_procdump2::injection_regs(drakvuf_trap_info_t* info, x86_registers_t* regs)
-{
-    memcpy(regs, info->regs, sizeof(x86_registers_t));
-    if (this->restored_rsp)
-        regs->rsp = this->restored_rsp;
-}
 
 std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_info_t* info)
 {
@@ -1557,12 +1561,6 @@ std::shared_ptr<win_procdump2_ctx> win_procdump2::continues_task(drakvuf_trap_in
         {
             PROCDUMP2_DEBUG_CTX(info, ctx, "Found task to continue");
             ctx->working.ret_rsp = 0;
-            /* Restore stack pointer after injection.
-                *
-                * This is crucial because lots of injections could exhaust the
-                * kernel stack.
-                */
-            this->restored_rsp = ctx->working.regs.rsp;
             return ctx;
         }
     }
