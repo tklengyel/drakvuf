@@ -117,9 +117,9 @@ struct socketmon_config
 class socketmon: public plugin
 {
 public:
-    page_mode_t pm;
+    page_mode_t pm = VMI_PM_UNKNOWN;
     output_format_t format;
-    win_build_info_t build;
+    win_build_info_t build{};
     drakvuf_t drakvuf;
     wanted_hooks_t wanted_hooks;
 
