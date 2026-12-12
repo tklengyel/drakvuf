@@ -1465,8 +1465,10 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
 
-    // Only the owner removes the entry
-    if (drakvuf_lookup_injection(drakvuf, info) == info->trap)
+    // Only the owner removes the entry, and not the one of an exclusive injection: that one goes together with its
+    // entry in exclusive_injections (drakvuf_remove_exclusive_injection)
+    if (drakvuf_lookup_injection(drakvuf, info) == info->trap &&
+        !g_hash_table_lookup(drakvuf->exclusive_injections, injection_key(info)))
     {
         if (!g_hash_table_remove(drakvuf->injections_in_progress, injection_key(info)))
             PRINT_DEBUG("drakvuf_remove_injection: failed to remove from hash table\n");
