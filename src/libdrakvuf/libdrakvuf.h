@@ -829,7 +829,10 @@ typedef enum
     DRAKVUF_MUTATE_FAILED,
 } drakvuf_mutate_status_t;
 
+#if defined(LIBDRAKVUF_INTERNAL) || defined(DRAKVUF_LEGACY_PLUGIN_API)
+/* Deprecated in plugins (legacy builds only): it sets the registers at once, whoever owns the thread */
 bool drakvuf_set_vcpu_gprs(drakvuf_t drakvuf, unsigned int vcpu, registers_t* regs) NOEXCEPT;
+#endif
 void drakvuf_copy_gpr_registers(x86_registers_t* dst, const x86_registers_t* src);
 /*
  * Change the general purpose registers (and rip) of the callback's vCPU. The change is applied when the event
