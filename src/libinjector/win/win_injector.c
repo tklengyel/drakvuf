@@ -152,7 +152,7 @@ static bool setup_int3_trap(injector_t injector, drakvuf_trap_info_t* info, addr
  */
 static bool injector_register_thread(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
 {
-    if (injector->injection_registered || !info->proc_data.tid)
+    if (injector->injection_registered)
         return true;
     // Another injection is in progress in the thread, or a plugin's chain holds it: the caller waits for a later hit
     if (!drakvuf_insert_exclusive_injection(drakvuf, info, injector))
