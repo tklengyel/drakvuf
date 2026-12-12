@@ -102,7 +102,7 @@
 #                                                                         #
 #*************************************************************************#
 
-h_sources = libdrakvuf.h json-profile.h json-util.h os.h private.h vmi.h \
+h_sources = libdrakvuf.h libdrakvuf-injector.h json-profile.h json-util.h os.h private.h vmi.h \
             win.h win-error-codes.h win-exports.h win-handles.h win-offsets.h \
             win-offsets-map.h win-wow-offsets.h win-wow-offsets-map.h \
             ntstatus.h \
