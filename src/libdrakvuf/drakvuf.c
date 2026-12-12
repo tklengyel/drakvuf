@@ -1523,21 +1523,30 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
     return res;
 }
 
-/* A plugin wrote without its callback's info inside a callback: the write cannot be checked */
-static void write_without_info(drakvuf_t drakvuf, const char* what)
+/*
+ * A plugin wrote without its callback's info inside a callback: the write cannot be checked, so it is refused. It is
+ * a bug of the plugin: a debug build also ends the loop (an orderly exit; the guest goes on).
+ */
+static bool write_without_info(drakvuf_t drakvuf, const char* what)
 {
     if (!drakvuf->in_callback)
-        return;
-    fprintf(stderr, "[LIBDRAKVUF] FATAL: %s called inside a trap callback without the callback's info:"
+        return false;
+    fprintf(stderr, "[LIBDRAKVUF] ERROR: %s called inside a trap callback without the callback's info, refused:"
         " plugins must pass it, so that libdrakvuf can check who owns the thread\n", what);
-    abort();
+#ifdef DRAKVUF_DEBUG
+    drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+#endif
+    return true;
 }
 
 drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
     size_t count, const void* buf)
 {
     if (!info)
-        write_without_info(drakvuf, "drakvuf_write");
+    {
+        if (write_without_info(drakvuf, "drakvuf_write"))
+            return DRAKVUF_MUTATE_FAILED;
+    }
     else if (drakvuf_is_foreign_callback(drakvuf, info))
     {
         drakvuf_foreign_change_refused(drakvuf, info, "memory write");
