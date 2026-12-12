@@ -126,28 +126,21 @@ void drakvuf_set_lazy_disarm(drakvuf_t drakvuf, uint32_t hits)
     drakvuf->lazy_disarm_hits = hits;
 }
 
-/* Changes refused in threads owned by an injection (drakvuf_foreign_change_refused), summed up at drakvuf_close */
-static uint64_t refused_changes;
-/* Attempts of an exclusive injection that waited for a held thread, and the ones that took it when the wait ran out */
-static uint64_t hold_waits;
-static uint64_t hold_takeovers;
-/* Register changes refused because another callback of the same event changed the registers first */
-static uint64_t register_collisions;
-
 void drakvuf_close(drakvuf_t drakvuf, const bool pause)
 {
     if (!drakvuf)
         return;
 
-    if (refused_changes)
+    if (drakvuf->refused_changes)
         fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " change(s) refused in threads owned by an injection\n",
-            refused_changes);
-    if (register_collisions)
+            drakvuf->refused_changes);
+    if (drakvuf->register_collisions)
         fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " register change(s) refused: another callback of the event changed"
-            " them first\n", register_collisions);
-    if (hold_waits || hold_takeovers)
+            " them first\n", drakvuf->register_collisions);
+    if (drakvuf->hold_waits || drakvuf->hold_takeovers)
         fprintf(stderr, "[LIBDRAKVUF] the injection waited %" PRIu64 " time(s) for a thread a plugin's chain held, took"
-            " %" PRIu64 " held thread(s) when the wait ran out\n", hold_waits, hold_takeovers);
+            " %" PRIu64 " held thread(s) when the wait ran out\n", drakvuf->hold_waits,
+            drakvuf->hold_takeovers);
 
     drakvuf_lock_and_get_vmi(drakvuf);
 
@@ -1226,10 +1219,10 @@ drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_in
         res = DRAKVUF_MUTATE_FAILED;
     else if (drakvuf_is_foreign_callback(drakvuf, info))
         // The thread belongs to an exclusive injection (the sample's injector): no other changes
-        drakvuf_foreign_change_refused(info, "register change");
+        drakvuf_foreign_change_refused(drakvuf, info, "register change");
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
     {
-        register_collisions++;
+        drakvuf->register_collisions++;
         PRINT_DEBUG("[LIBDRAKVUF] [%ld] Registers not changed: another callback of this event changes them\n",
             info->event_uid);
     }
@@ -1260,10 +1253,10 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
     if (info->vcpu >= MAX_DRAKVUF_VCPU)
         res = DRAKVUF_MUTATE_FAILED;
     else if (drakvuf_is_foreign_callback(drakvuf, info))
-        drakvuf_foreign_change_refused(info, "register change");
+        drakvuf_foreign_change_refused(drakvuf, info, "register change");
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
     {
-        register_collisions++;
+        drakvuf->register_collisions++;
         PRINT_DEBUG("[LIBDRAKVUF] [%ld] Registers not changed: another callback of this event changes them\n",
             info->event_uid);
     }
@@ -1423,10 +1416,10 @@ static bool exclusive_injection_waits(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     }
     if (now - drakvuf->exclusive_wait_since < DRAKVUF_THREAD_HOLD_USEC)
     {
-        hold_waits++;
+        drakvuf->hold_waits++;
         return true;
     }
-    hold_takeovers++;
+    drakvuf->hold_takeovers++;
     PRINT_DEBUG("[LIBDRAKVUF] The exclusive injection takes thread %u held by a plugin's chain\n",
         info->proc_data.tid);
     return false;
@@ -1485,9 +1478,9 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     drakvuf_release_vmi(drakvuf);
 }
 
-void drakvuf_foreign_change_refused(drakvuf_trap_info_t* info, const char* what)
+void drakvuf_foreign_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const char* what)
 {
-    refused_changes++;
+    drakvuf->refused_changes++;
     PRINT_DEBUG("[LIBDRAKVUF] trap %s: %s refused, the thread (PID %d, TID %u) belongs to an injection\n",
         info->trap->name ?: "?", what, info->proc_data.pid, info->proc_data.tid);
 }
@@ -1505,7 +1498,7 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
     if (drakvuf_is_foreign_callback(drakvuf, info))
     {
-        drakvuf_foreign_change_refused(info, "page fault");
+        drakvuf_foreign_change_refused(drakvuf, info, "page fault");
         res = DRAKVUF_MUTATE_BUSY;
     }
     else if (info->vcpu >= MAX_DRAKVUF_VCPU)
@@ -1547,7 +1540,7 @@ drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* in
         write_without_info(drakvuf, "drakvuf_write");
     else if (drakvuf_is_foreign_callback(drakvuf, info))
     {
-        drakvuf_foreign_change_refused(info, "memory write");
+        drakvuf_foreign_change_refused(drakvuf, info, "memory write");
         return DRAKVUF_MUTATE_BUSY;
     }
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -1560,7 +1553,7 @@ drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_inf
 {
     if (drakvuf_is_foreign_callback(drakvuf, info))
     {
-        drakvuf_foreign_change_refused(info, "vCPU register write");
+        drakvuf_foreign_change_refused(drakvuf, info, "vCPU register write");
         return DRAKVUF_MUTATE_BUSY;
     }
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);

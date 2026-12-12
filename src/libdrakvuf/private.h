@@ -172,7 +172,7 @@ typedef struct bitfield* bitfield_t;
  * expected outcome, not a plugin bug).
  */
 bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-void drakvuf_foreign_change_refused(drakvuf_trap_info_t* info, const char* what);
+void drakvuf_foreign_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const char* what);
 
 struct drakvuf
 {
@@ -293,6 +293,11 @@ struct drakvuf
     gpointer exclusive_wait_key;        // ... and that thread
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
+    /* Summed up at drakvuf_close */
+    uint64_t refused_changes;     // changes refused in threads owned by an injection (drakvuf_foreign_change_refused)
+    uint64_t register_collisions; // register changes refused: another callback of the event changed them first
+    uint64_t hold_waits;          // attempts of an exclusive injection that waited for a held thread
+    uint64_t hold_takeovers;      // ... and the ones that took it when the wait ran out
     bool enable_active_callback_check;
 
     /* range of the syscall dispatcher's return path (drakvuf_get_syscall_return_point), resolved at first use */
