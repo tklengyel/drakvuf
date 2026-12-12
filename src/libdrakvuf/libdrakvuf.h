@@ -891,9 +891,8 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
 /*
  * Guest memory and vCPU register writes for plugins (LibVMI's vmi_write* and vmi_set_vcpureg* are poisoned below).
  * info is the callback the write comes from; BUSY when it is refused (a foreign callback: the thread belongs to an
- * injection), FAILED
- * when the write itself fails. info may be NULL only outside trap callbacks (e.g. a plugin's constructor): a write inside
- * a callback without its info aborts DRAKVUF.
+ * injection), FAILED when the write itself fails. info may be NULL only outside trap callbacks (e.g. a plugin's
+ * constructor): a write inside a callback without its info is refused (FAILED), and a debug build ends the loop.
  */
 drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
     size_t count, const void* buf);

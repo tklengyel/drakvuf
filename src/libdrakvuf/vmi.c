@@ -469,9 +469,12 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
             PRINT_DEBUG("[LIBDRAKVUF] trap '%s' changed info->regs without asking for the change: undone\n",
                 trap_info->trap->name ?: "?");
 #else
-            fprintf(stderr, "[LIBDRAKVUF] FATAL: trap '%s' changed info->regs without drakvuf_set_registers\n",
-                trap_info->trap->name ?: "?");
-            abort();
+            // A bug of the plugin: a debug build also ends the loop (an orderly exit; the guest goes on)
+            fprintf(stderr, "[LIBDRAKVUF] ERROR: trap '%s' changed info->regs without drakvuf_set_registers:"
+                " undone\n", trap_info->trap->name ?: "?");
+#ifdef DRAKVUF_DEBUG
+            drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+#endif
 #endif
         }
         *trap_info->regs = before;
