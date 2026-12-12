@@ -417,7 +417,7 @@ static void legacy_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_in
             " may collide with other plugins and with the injector, port it to drakvuf_set_registers\n",
             trap_info->trap->name ?: "?");
     }
-    if (drakvuf_set_registers(drakvuf, trap_info, &asked) == DRAKVUF_MUTATE_OK)
+    if (DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, trap_info, &asked))
         // It may be a step of the plugin's own chain of calls: hold the thread for it, as inject_setup_stack does
         drakvuf_hold_thread(drakvuf, trap_info);
     else

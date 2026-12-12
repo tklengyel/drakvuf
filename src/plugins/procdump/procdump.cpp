@@ -585,7 +585,7 @@ static event_response_t rtlcopymemory_cb(drakvuf_t drakvuf,
             ctx->current_dump_size, ctx->size);
     }
 
-    if (dump_next_dlls(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+    if (dump_next_dlls(drakvuf, info, ctx) && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
         return VMI_EVENT_RESPONSE_NONE;
     else
         return detach(drakvuf, info, ctx);
@@ -618,7 +618,7 @@ static event_response_t exallocatepool_cb(drakvuf_t drakvuf,
         ctx->plugin->pools[info->regs->rax] = POOL_USED;
 
         ctx->pool = info->regs->rax;
-        if (dump_next_vads(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+        if (dump_next_vads(drakvuf, info, ctx) && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
             return VMI_EVENT_RESPONSE_NONE;
     }
     else
@@ -839,7 +839,7 @@ static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
 
     // Save registers to restore process/thread state
     memcpy(&ctx->saved_regs, info->regs, sizeof(x86_registers_t));
-    if (dump_next_dlls(drakvuf, info, ctx) && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+    if (dump_next_dlls(drakvuf, info, ctx) && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
         return VMI_EVENT_RESPONSE_NONE;
     else
         return detach(drakvuf, info, ctx);
@@ -961,7 +961,7 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
                 ctx->target_rsp = ctx->regs.rsp;
         }
 
-        if (is_continue && drakvuf_set_registers(drakvuf, info, &ctx->regs) == DRAKVUF_MUTATE_OK)
+        if (is_continue && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
             return VMI_EVENT_RESPONSE_NONE;
     }
     else

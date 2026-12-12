@@ -129,7 +129,7 @@ event_response_t hidevm::NtClose_cb(drakvuf_t, drakvuf_trap_info_t* info)
         uint64_t Handle = drakvuf_get_function_argument(drakvuf, info, 1);
         if (Handle == this->FakeWmiGuidHandle)
         {
-            if (drakvuf_set_vcpu_reg(drakvuf, info, RCX, 0) != DRAKVUF_MUTATE_OK)
+            if (DRAKVUF_MUTATE_OK != drakvuf_set_vcpu_reg(drakvuf, info, RCX, 0))
             {
                 PRINT_DEBUG("[HIDEVM] Breakpoint on NtClose: Failed to set RCX to 0\n");
             }
@@ -162,9 +162,9 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                     .addr = this->addr_WmiKmRequestOpenBlock_Handle
                 );
                 // Set fake handle value of WmiGuid
-                if (drakvuf_write(drakvuf, info, &ctx, sizeof(this->FakeWmiGuidHandle), &this->FakeWmiGuidHandle) == DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(this->FakeWmiGuidHandle), &this->FakeWmiGuidHandle))
                 {
-                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
+                    if (DRAKVUF_MUTATE_OK == drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS))
                     {
                         this->stage = STAGE_WMI_QUERY_GUID_INFORMATION;
                     }
@@ -191,14 +191,14 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
             );
 
             uint64_t InputBuffer_Status = 0;
-            if (drakvuf_write(drakvuf, info, &ctx, sizeof(InputBuffer_Status), &InputBuffer_Status) == DRAKVUF_MUTATE_OK)
+            if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(InputBuffer_Status), &InputBuffer_Status))
             {
                 ctx.addr = this->addr_IoStatusBlock_Information;
                 uint64_t IoStatusBlock_Information = 0x10;
                 // IoStatusBlock.Information on return from NtDeviceIoControlFile with IOCTL_WMI_QUERY_GUID_INFORMATION should contain 0x10
-                if (drakvuf_write(drakvuf, info, &ctx, sizeof(IoStatusBlock_Information), &IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(IoStatusBlock_Information), &IoStatusBlock_Information))
                 {
-                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
+                    if (DRAKVUF_MUTATE_OK == drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS))
                     {
                         this->stage = STAGE_WMI_QUERY_ALL_DATA;
                     }
@@ -239,24 +239,24 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                 );
                 // Prepare data on first return from NtDeviceIoControlFile with IOCTL_WMI_QUERY_ALL_DATA
                 out_WmiKmQueryData_Length = 0x38;
-                if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Length), &out_WmiKmQueryData_Length) == DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Length), &out_WmiKmQueryData_Length))
                 {
                     ctx.addr = this->addr_InputBuffer + WmiKmQueryData_Guid;
-                    if (drakvuf_write(drakvuf, info, &ctx, sizeof(binThermalZoneGuid), (void*)binThermalZoneGuid) == DRAKVUF_MUTATE_OK)
+                    if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(binThermalZoneGuid), (void*)binThermalZoneGuid))
                     {
                         ctx.addr = this->addr_InputBuffer + WmiKmQueryData_Flags;
                         out_WmiKmQueryData_Flags = 0x20;
-                        if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Flags), &out_WmiKmQueryData_Flags) == DRAKVUF_MUTATE_OK)
+                        if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_Flags), &out_WmiKmQueryData_Flags))
                         {
                             ctx.addr = this->addr_InputBuffer + WmiKmQueryData_DataLen;
                             out_WmiKmQueryData_DataLen = sizeof(WMI_data);
-                            if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_DataLen), &out_WmiKmQueryData_DataLen) == DRAKVUF_MUTATE_OK)
+                            if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(out_WmiKmQueryData_DataLen), &out_WmiKmQueryData_DataLen))
                             {
                                 ctx.addr = this->addr_IoStatusBlock_Information;
                                 out_IoStatusBlock_Information = 0x38;
-                                if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
+                                if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information))
                                 {
-                                    if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
+                                    if (DRAKVUF_MUTATE_OK == drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS))
                                     {
                                         this->addr_InputBuffer = 0;
                                         this->addr_IoStatusBlock_Information = 0;
@@ -307,13 +307,13 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                 );
 
                 // Set fake data to OutputBuffer, that should be returned
-                if (drakvuf_write(drakvuf, info, &ctx, sizeof(WMI_data), (void*)WMI_data) == DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(WMI_data), (void*)WMI_data))
                 {
                     out_IoStatusBlock_Information = sizeof(WMI_data);
                     ctx.addr = this->addr_IoStatusBlock_Information;
-                    if (drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information) == DRAKVUF_MUTATE_OK)
+                    if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, sizeof(out_IoStatusBlock_Information), &out_IoStatusBlock_Information))
                     {
-                        if (drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS) == DRAKVUF_MUTATE_OK)
+                        if (DRAKVUF_MUTATE_OK == drakvuf_set_vcpu_reg(drakvuf, info, RAX, STATUS_SUCCESS))
                         {
                             this->addr_InputBuffer_Status = 0;
                             this->addr_IoStatusBlock_Information = 0;
@@ -614,7 +614,7 @@ static bool replace_object_name(drakvuf_t drakvuf, drakvuf_trap_info_t* info, ui
                 .dtb = cr3,
                 .addr = addr_strQuery + object_name_pos * 2
             );
-            if (drakvuf_write(drakvuf, info, &ctx, replacement_utf16.length, replacement_utf16.contents) == DRAKVUF_MUTATE_OK)
+            if (DRAKVUF_MUTATE_OK == drakvuf_write(drakvuf, info, &ctx, replacement_utf16.length, replacement_utf16.contents))
             {
                 result = true;
             }
@@ -838,7 +838,7 @@ hidevm::hidevm(drakvuf_t drakvuf, const hidevm_config* config, output_format_t o
                 ticks += static_cast<uint32_t>((delay / static_cast<uint64_t>(multiplier)) >> 8);
                 ACCESS_CONTEXT(ticks_ctx, .translate_mechanism = VMI_TM_NONE, .addr = pkuser + 0x320);
                 // Not in a trap callback (startup): no callback info
-                if (drakvuf_write(drakvuf, nullptr, &ticks_ctx, sizeof(ticks), &ticks) != DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK != drakvuf_write(drakvuf, nullptr, &ticks_ctx, sizeof(ticks), &ticks))
                 {
                     PRINT_DEBUG("[HIDEVM] Failed to write KUSER_SHARED_DATA\n");
                 }

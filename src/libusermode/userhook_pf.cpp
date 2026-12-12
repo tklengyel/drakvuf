@@ -159,12 +159,12 @@ static void request_target_page(drakvuf_t drakvuf, drakvuf_trap_info* info, user
 {
     addr_t exec_func = target.target_addr;
     auto pf = drakvuf_request_page_fault(drakvuf, info, exec_func, 0);
-    if (pf == DRAKVUF_MUTATE_OK)
+    if (DRAKVUF_MUTATE_OK == pf)
     {
         target.state = HOOK_PAGEFAULT_RETRY;
         plugin->increment_injection_in_progress_count(proc_data);
     }
-    else if (pf == DRAKVUF_MUTATE_BUSY)
+    else if (DRAKVUF_MUTATE_BUSY == pf)
     {
         // Not now (the thread belongs to an injection, or this event already has a page fault): a later call
         PRINT_DEBUG("[USERHOOK] Page fault for %llx not possible now, retry later\n", (unsigned long long)exec_func);
@@ -198,7 +198,7 @@ event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_inf
             continue;
         }
 
-        if (drakvuf_request_page_fault(drakvuf, info, dll_meta->pf_current_addr, 0) == DRAKVUF_MUTATE_OK)
+        if (DRAKVUF_MUTATE_OK == drakvuf_request_page_fault(drakvuf, info, dll_meta->pf_current_addr, 0))
         {
             PRINT_DEBUG("[USERHOOK] Export info not accessible, page fault %llx\n", (unsigned long long)dll_meta->pf_current_addr);
             plugin->increment_injection_in_progress_count(proc_data);
