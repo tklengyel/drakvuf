@@ -856,7 +856,7 @@ static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, dra
     x86_registers_t* regs, bool immediate)
 {
     x86_registers_t current = *info->regs;
-    bool res = drakvuf_set_registers(drakvuf, info, regs) == DRAKVUF_MUTATE_OK;
+    bool res = DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, regs);
     if (!immediate)
         *info->regs = current;
     return res;

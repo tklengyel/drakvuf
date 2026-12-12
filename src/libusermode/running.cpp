@@ -211,19 +211,19 @@ static bool request_function_page(drakvuf_t drakvuf, drakvuf_trap_info_t* info, 
         addr_t stack_pointer;
         auto status = inject_copy_memory(userhook_plugin, drakvuf, info, info->trap->cb, nullptr, rh_data->func_addr,
                 &stack_pointer);
-        if (status != DRAKVUF_MUTATE_OK)
+        if (DRAKVUF_MUTATE_OK != status)
         {
             rh_data->inject_in_progress = false;
             // Busy: not now, the trap waits for another hit
-            return status == DRAKVUF_MUTATE_BUSY;
+            return DRAKVUF_MUTATE_BUSY == status;
         }
     }
     else
     {
         auto pf = drakvuf_request_page_fault(drakvuf, info, rh_data->func_addr, 0);
-        if (pf == DRAKVUF_MUTATE_BUSY)
+        if (DRAKVUF_MUTATE_BUSY == pf)
             return true;
-        if (pf != DRAKVUF_MUTATE_OK)
+        if (DRAKVUF_MUTATE_OK != pf)
             return false;
     }
 

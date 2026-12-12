@@ -132,7 +132,7 @@ event_response_t handle_gprs_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         drakvuf_mutate_status_t set = now
             ? drakvuf_set_registers_now(drakvuf, info, info->regs)
             : drakvuf_set_registers(drakvuf, info, info->regs);
-        if (set != DRAKVUF_MUTATE_OK)
+        if (DRAKVUF_MUTATE_OK != set)
             fprintf(stderr, "Injection step: the registers could not be changed in this event\n");
         event &= ~VMI_EVENT_RESPONSE_SET_REGISTERS;
     }

@@ -650,7 +650,7 @@ static bool save_file_chunk(filedelete* f, int file_sequence_number, void* buffe
  */
 static bool step_started(drakvuf_t drakvuf, drakvuf_trap_info_t* info, wrapper_t* injector, bool prepared)
 {
-    if (!prepared || drakvuf_set_registers(drakvuf, info, &injector->regs) != DRAKVUF_MUTATE_OK)
+    if (!prepared || DRAKVUF_MUTATE_OK != drakvuf_set_registers(drakvuf, info, &injector->regs))
         return false;
     injector->target_rsp = injector->regs.rsp;
     return true;

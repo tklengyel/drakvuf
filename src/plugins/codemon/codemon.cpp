@@ -906,7 +906,7 @@ event_response_t codemon::mm_access_fault_return_hook_cb(drakvuf_t drakvuf, drak
                 }
 
                 // this is our first try, so we page fault
-                if (drakvuf_request_page_fault(drakvuf, trap_info, params->page_va, 0) == DRAKVUF_MUTATE_OK)
+                if (DRAKVUF_MUTATE_OK == drakvuf_request_page_fault(drakvuf, trap_info, params->page_va, 0))
                 {
                     PRINT_DEBUG("[CODEMON] Failed to request page, performing page fault for CR3=0x%lx, Addr=0x%lx\n", trap_info->regs->cr3, params->page_va);
                     this->pf_in_progress.insert(std::make_pair(params->target_pid, params->target_tid));

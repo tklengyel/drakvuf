@@ -838,7 +838,7 @@ drakvuf_mutate_status_t try_inject_function_call(
     x86_registers_t current = *info->regs;
     drakvuf_mutate_status_t set = drakvuf_set_registers(drakvuf, info, regs);
     *info->regs = current;
-    if (set != DRAKVUF_MUTATE_OK)
+    if (DRAKVUF_MUTATE_OK != set)
         goto done;
 
     drakvuf_insert_injection(drakvuf, info);
@@ -865,6 +865,6 @@ bool inject_function_call(
         fprintf(stderr, "[LIBINJECTOR] WARNING: trap '%s' uses the deprecated inject_function_call, which does not tell"
             " a refused injection from a failed one: port it to try_inject_function_call\n", info->trap->name ?: "?");
     }
-    return try_inject_function_call(drakvuf, info, regs, args, nb_args, function_addr, stack_marker) ==
-        DRAKVUF_MUTATE_OK;
+    return DRAKVUF_MUTATE_OK ==
+        try_inject_function_call(drakvuf, info, regs, args, nb_args, function_addr, stack_marker);
 }
