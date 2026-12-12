@@ -1275,10 +1275,10 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
 
 bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    if (info->vcpu >= MAX_DRAKVUF_VCPU || drakvuf_is_foreign_callback(drakvuf, info))
+    if (info->vcpu >= MAX_DRAKVUF_VCPU)
         return true;
     drakvuf_lock_and_get_vmi(drakvuf);
-    bool busy = drakvuf->vmi_response_set_registers[info->vcpu];
+    bool busy = drakvuf_is_foreign_callback(drakvuf, info) || drakvuf->vmi_response_set_registers[info->vcpu];
     drakvuf_release_vmi(drakvuf);
     return busy;
 }
@@ -1294,11 +1294,11 @@ static gpointer injection_key(drakvuf_trap_info_t* info)
 /* the owner of the exclusive injection of this thread, NULL if there is none */
 static void* exclusive_owner(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    // Fast path: no exclusive injection is running (the common case, checked for every breakpoint callback)
-    if (!g_hash_table_size(drakvuf->exclusive_injections))
-        return NULL;
+    void* owner = NULL;
     drakvuf_lock_and_get_vmi(drakvuf);
-    void* owner = g_hash_table_lookup(drakvuf->exclusive_injections, injection_key(info));
+    // No exclusive injection is running: the common case, checked for every breakpoint callback
+    if (g_hash_table_size(drakvuf->exclusive_injections))
+        owner = g_hash_table_lookup(drakvuf->exclusive_injections, injection_key(info));
     drakvuf_release_vmi(drakvuf);
     return owner;
 }
@@ -1310,7 +1310,6 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     drakvuf_lock_and_get_vmi(drakvuf);
     void const* const injection_trap = drakvuf_lookup_injection(drakvuf, info);
-    drakvuf_release_vmi(drakvuf);
 
     bool res = false;
     if (!drakvuf->enable_active_callback_check)
@@ -1326,6 +1325,7 @@ bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     else if ( exclusive_owner(drakvuf, info) == info->trap->data )
         // Another trap of the exclusive injection that owns the thread.
         res = true;
+    drakvuf_release_vmi(drakvuf);
 
     return res;
 }
@@ -1365,12 +1365,11 @@ void drakvuf_hold_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
 bool drakvuf_thread_held(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    if (!g_hash_table_size(drakvuf->thread_holds))
-        return false;
     bool held = false;
     drakvuf_lock_and_get_vmi(drakvuf);
-    gpointer until;
-    if (g_hash_table_lookup_extended(drakvuf->thread_holds, injection_key(info), NULL, &until))
+    gpointer until = NULL;
+    if (g_hash_table_size(drakvuf->thread_holds) &&
+        g_hash_table_lookup_extended(drakvuf->thread_holds, injection_key(info), NULL, &until))
     {
         held = g_get_monotonic_time() < (gint64)GPOINTER_TO_SIZE(until);
         if (!held)
@@ -1542,33 +1541,39 @@ static bool write_without_info(drakvuf_t drakvuf, const char* what)
 drakvuf_mutate_status_t drakvuf_write(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const access_context_t* ctx,
     size_t count, const void* buf)
 {
-    if (!info)
-    {
-        if (write_without_info(drakvuf, "drakvuf_write"))
-            return DRAKVUF_MUTATE_FAILED;
-    }
-    else if (drakvuf_is_foreign_callback(drakvuf, info))
+    drakvuf_mutate_status_t res;
+    // One lock for the owner check and the write: the owner cannot change in between
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    if (!info && write_without_info(drakvuf, "drakvuf_write"))
+        res = DRAKVUF_MUTATE_FAILED;
+    else if (info && drakvuf_is_foreign_callback(drakvuf, info))
     {
         drakvuf_foreign_change_refused(drakvuf, info, "memory write");
-        return DRAKVUF_MUTATE_BUSY;
+        res = DRAKVUF_MUTATE_BUSY;
     }
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
-    status_t rc = vmi_write(vmi, ctx, count, (void*)buf, NULL);
+    else if (VMI_SUCCESS == vmi_write(vmi, ctx, count, (void*)buf, NULL))
+        res = DRAKVUF_MUTATE_OK;
+    else
+        res = DRAKVUF_MUTATE_FAILED;
     drakvuf_release_vmi(drakvuf);
-    return rc == VMI_SUCCESS ? DRAKVUF_MUTATE_OK : DRAKVUF_MUTATE_FAILED;
+    return res;
 }
 
 drakvuf_mutate_status_t drakvuf_set_vcpu_reg(drakvuf_t drakvuf, drakvuf_trap_info_t* info, reg_t reg, uint64_t value)
 {
+    drakvuf_mutate_status_t res;
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
     if (drakvuf_is_foreign_callback(drakvuf, info))
     {
         drakvuf_foreign_change_refused(drakvuf, info, "vCPU register write");
-        return DRAKVUF_MUTATE_BUSY;
+        res = DRAKVUF_MUTATE_BUSY;
     }
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
-    status_t rc = vmi_set_vcpureg(vmi, value, reg, info->vcpu);
+    else if (VMI_SUCCESS == vmi_set_vcpureg(vmi, value, reg, info->vcpu))
+        res = DRAKVUF_MUTATE_OK;
+    else
+        res = DRAKVUF_MUTATE_FAILED;
     drakvuf_release_vmi(drakvuf);
-    return rc == VMI_SUCCESS ? DRAKVUF_MUTATE_OK : DRAKVUF_MUTATE_FAILED;
+    return res;
 }
 
 status_t drakvuf_mmap_guest_ro(drakvuf_t drakvuf, const access_context_t* ctx, size_t num_pages, void** access_ptrs)
