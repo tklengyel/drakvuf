@@ -818,11 +818,14 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
     {
         for (auto& target : it.targets)
         {
-            if (target.state == HOOK_OK)
+            // The targets are freed below and every trap points at its target,
+            // so remove each trap that exists, whatever the hook state says.
+            if (target.trap)
             {
                 PRINT_DEBUG("[USERHOOK] Erased trap for pid %d %s\n", exit_pid,
                     target.target_name.c_str());
                 drakvuf_remove_trap(drakvuf, target.trap, wrap_delete);
+                target.trap = nullptr;
             }
         }
     }
@@ -871,11 +874,15 @@ static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             PRINT_DEBUG("adding hook at %lx\n", hook_va);
 
             drakvuf_remove_trap(drakvuf, hook->trap, wrap_delete);
-            hook->state = HOOK_FAILED;
             hook->trap = nullptr;
             hook->pid = proc_data.pid;
 
-            make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va);
+            // The hook moves to the new private page. The state has to follow the trap:
+            // a hook that owns a trap but is not HOOK_OK would never be removed.
+            if (make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va))
+                hook->state = HOOK_OK;
+            else
+                hook->state = HOOK_FAILED;
         }
     }
 
@@ -1029,9 +1036,10 @@ userhook::~userhook()
         {
             for (auto& target : loaded_dll.targets)
             {
-                if (target.state == HOOK_OK)
+                if (target.trap)
                 {
                     drakvuf_remove_trap(this->drakvuf, target.trap, wrap_delete);
+                    target.trap = nullptr;
                 }
             }
         }
