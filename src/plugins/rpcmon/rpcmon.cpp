@@ -121,7 +121,9 @@ namespace
 struct RpcmonReturnHookData : PluginResult
 {
     std::vector<uint64_t> arguments;
-    hook_target_entry_t* target = nullptr;
+    // Not the hook target itself: it is freed when the calling process exits, while this return hook can
+    // outlive it. The printers belong to the plugin config.
+    const std::vector<std::unique_ptr<ArgumentPrinter>>* argument_printers = nullptr;
 };
 
 struct _GUID
@@ -356,7 +358,7 @@ event_response_t rpcmon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap
     std::vector<fmt::Rstr<std::string>> fmt_args{};
     {
         const auto& args = params->arguments;
-        const auto& printers = params->target->argument_printers;
+        const auto& printers = *params->argument_printers;
         for (auto [arg, printer] = std::tuple(std::cbegin(args), std::cbegin(printers));
             arg != std::cend(args) && printer != std::cend(printers);
             ++arg, ++printer)
@@ -453,7 +455,7 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
     auto params = libhook::GetTrapParams<RpcmonReturnHookData>(hook->trap_);
 
     params->arguments = std::move(arguments);
-    params->target = target;
+    params->argument_printers = &target->argument_printers;
 
     auto hookID = make_hook_id(info, params->target_rsp);
     plugin->ret_hooks[hookID] = std::move(hook);

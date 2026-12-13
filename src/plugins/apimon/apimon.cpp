@@ -118,10 +118,13 @@ namespace
 struct ApimonReturnHookData : PluginResult
 {
     std::vector<uint64_t> arguments;
-    hook_target_entry_t* target = nullptr;
+    // Copied from the hook target: the target belongs to the process that made the call and is freed when
+    // that process exits, while this return hook can outlive it. The printers belong to the plugin config.
+    std::string clsid;
+    const std::vector<std::unique_ptr<ArgumentPrinter>>* argument_printers = nullptr;
 };
 
-}
+} // namespace
 
 
 static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -140,7 +143,8 @@ static event_response_t delete_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     return VMI_EVENT_RESPONSE_NONE;
 }
 
-void apimon::usermode_print(drakvuf_trap_info* info, std::vector<uint64_t>& args, hook_target_entry_t* target)
+void apimon::usermode_print(drakvuf_trap_info* info, std::vector<uint64_t>& args, const std::string& target_clsid,
+    const std::vector<std::unique_ptr<ArgumentPrinter>>& printers)
 {
     std::map < std::string, std::string > extra_data;
 
@@ -149,12 +153,11 @@ void apimon::usermode_print(drakvuf_trap_info* info, std::vector<uint64_t>& args
 
     std::optional<fmt::Qstr<std::string>> clsid;
 
-    if (!target->clsid.empty())
-        clsid = fmt::Qstr(target->clsid);
+    if (!target_clsid.empty())
+        clsid = fmt::Qstr(target_clsid);
 
     std::vector<fmt::Rstr<std::string>> fmt_args{};
     {
-        const auto& printers = target->argument_printers;
         for (auto [arg, printer] = std::tuple(std::cbegin(args), std::cbegin(printers));
             arg != std::cend(args) && printer != std::cend(printers);
             ++arg, ++printer)
@@ -193,7 +196,7 @@ event_response_t apimon::usermode_return_hook_cb(drakvuf_t drakvuf, drakvuf_trap
     auto params = libhook::GetTrapParams<ApimonReturnHookData>(info);
 
 
-    usermode_print(info, params->arguments, params->target);
+    usermode_print(info, params->arguments, params->clsid, *params->argument_printers);
 
     auto hookID = make_hook_id(info, params->target_rsp);
     ret_hooks.erase(hookID);
@@ -239,7 +242,7 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
 
     if (target->no_retval)
     {
-        plugin->usermode_print(info, arguments, target);
+        plugin->usermode_print(info, arguments, target->clsid, target->argument_printers);
     }
     else
     {
@@ -249,7 +252,8 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
         auto hookID = make_hook_id(info, params->target_rsp);
 
         params->arguments = std::move(arguments);
-        params->target = target;
+        params->clsid = target->clsid;
+        params->argument_printers = &target->argument_printers;
 
         plugin->ret_hooks[hookID] = std::move(hook);
     }
