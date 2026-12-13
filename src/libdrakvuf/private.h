@@ -295,8 +295,7 @@ struct drakvuf
     x86_registers_t event_regs[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
-    GHashTable* stack_call_chains;      // set of <pid:tid>: a plugin's chain of inject_setup_stack calls runs there
-    bool stack_call_set_up[MAX_DRAKVUF_VCPU]; // the running callback set up such a call
+    GHashTable* stack_call_chains;      // key: <pid:tid>, value: owner of the chain of inject_setup_stack calls there
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
     /* Summed up at drakvuf_close */

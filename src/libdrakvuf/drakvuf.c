@@ -1216,20 +1216,6 @@ void drakvuf_keep_event_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     drakvuf_release_vmi(drakvuf);
 }
 
-static gpointer injection_key(drakvuf_trap_info_t* info);
-
-/*
- * The callback asked for a register change. Unless it set up a call first (inject_setup_stack) and the change is
- * accepted, this is where the chain of calls a plugin ran in the thread ends: it puts the thread's registers back,
- * or its step was refused.
- */
-static void stack_call_chain_step(drakvuf_t drakvuf, drakvuf_trap_info_t* info, drakvuf_mutate_status_t res)
-{
-    if (info->vcpu < MAX_DRAKVUF_VCPU && g_hash_table_size(drakvuf->stack_call_chains) &&
-        (DRAKVUF_MUTATE_OK != res || !drakvuf->stack_call_set_up[info->vcpu]))
-        g_hash_table_remove(drakvuf->stack_call_chains, injection_key(info));
-}
-
 drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     const x86_registers_t* regs)
 {
@@ -1259,7 +1245,6 @@ drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_in
         drakvuf_copy_gpr_registers(info->regs, regs);
         res = DRAKVUF_MUTATE_OK;
     }
-    stack_call_chain_step(drakvuf, info, res);
     drakvuf_release_vmi(drakvuf);
 
     return res;
@@ -1295,7 +1280,6 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
         drakvuf_copy_gpr_registers(info->regs, regs);
         res = DRAKVUF_MUTATE_OK;
     }
-    stack_call_chain_step(drakvuf, info, res);
     drakvuf_release_vmi(drakvuf);
 
     return res;
@@ -1366,14 +1350,31 @@ void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return value;
 }
 
-void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+bool drakvuf_stack_call_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
-    if (info->vcpu < MAX_DRAKVUF_VCPU)
-    {
-        drakvuf->stack_call_set_up[info->vcpu] = true;
-        g_hash_table_add(drakvuf->stack_call_chains, injection_key(info));
-    }
+    gpointer current = g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info));
+    drakvuf_release_vmi(drakvuf);
+    return !owner || (current && current != owner);
+}
+
+void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner)
+{
+    drakvuf_lock_and_get_vmi(drakvuf);
+    g_hash_table_insert(drakvuf->stack_call_chains, injection_key(info), owner);
+    drakvuf_release_vmi(drakvuf);
+}
+
+static gboolean chain_of_owner(gpointer key, gpointer value, gpointer owner)
+{
+    UNUSED(key);
+    return value == owner;
+}
+
+void drakvuf_chain_end(drakvuf_t drakvuf, void* owner)
+{
+    drakvuf_lock_and_get_vmi(drakvuf);
+    g_hash_table_foreach_remove(drakvuf->stack_call_chains, chain_of_owner, owner);
     drakvuf_release_vmi(drakvuf);
 }
 
@@ -1398,7 +1399,7 @@ static bool event_change_pending(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
  */
 static bool stack_call_chain_open(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    if (!g_hash_table_contains(drakvuf->stack_call_chains, injection_key(info)))
+    if (!g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info)))
         return false;
     drakvuf->chain_waits++;
     return true;

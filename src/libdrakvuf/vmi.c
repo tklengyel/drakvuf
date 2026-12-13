@@ -434,7 +434,6 @@ static void call_trap_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info)
     unsigned int vcpu = trap_info->vcpu < MAX_DRAKVUF_VCPU ? trap_info->vcpu : 0;
     drakvuf->set_registers_called[vcpu] = false;
     drakvuf->event_regs_kept[vcpu] = false;
-    drakvuf->stack_call_set_up[vcpu] = false;
 
 #ifdef DRAKVUF_LEGACY_PLUGIN_API
     /*

@@ -873,6 +873,14 @@ static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, dra
  * Plugins need no checks of their own: they handle a refused change like any other one.
  */
 
+/*
+ * The chain of calls owner set up with inject_setup_stack is over: the sample's injector and the calls of other
+ * owners may use the thread again. The plugin calls it wherever it leaves the chain, also when it gives up (a
+ * failed or refused step, its traps removed, the plugin stops). Not in a callback of the thread is fine, and so is
+ * an owner without a chain.
+ */
+void drakvuf_chain_end(drakvuf_t drakvuf, void* owner);
+
 /* The plug-in is called "active" if it injects function call. */
 bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);

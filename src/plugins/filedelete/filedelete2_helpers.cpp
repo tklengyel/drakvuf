@@ -168,6 +168,7 @@ void free_resources(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     injector->regs.rip = injector->saved_regs.rip;
     injector->regs.rsp = injector->saved_regs.rsp;
     drakvuf_set_registers(drakvuf, info, &injector->regs); // a refused change is reported by libdrakvuf
+    drakvuf_chain_end(drakvuf, injector);
 
     drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
     injector->bp = nullptr;
@@ -186,7 +187,7 @@ bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_inst
     init_int_argument(&args[1], BYTES_TO_READ);
     init_int_argument(&args[2], 0);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3, injector))
         return false;
 
     injector->regs.rip = injector->f->exallocatepool_va;
@@ -208,7 +209,7 @@ bool inject_memcpy(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t 
     init_int_argument(&args[1], injector->view_base);
     init_int_argument(&args[2], injector->bytes_to_read);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 3, injector))
         return false;
 
     injector->regs.rip = injector->f->memcpy_va;
@@ -226,7 +227,7 @@ bool inject_close_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_insta
 
     init_int_argument(&args[0], injector->section_handle);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 1))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 1, injector))
         return false;
 
     injector->regs.rip = injector->f->close_handle_va;
@@ -245,7 +246,7 @@ bool inject_unmapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance
     init_int_argument(&args[0], 0xffffffffffffffff); // current process pseudo handle
     init_int_argument(&args[1], injector->view_base);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 2))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 2, injector))
         return false;
 
     injector->regs.rip = injector->f->unmapview_va;
@@ -276,7 +277,7 @@ bool inject_mapview(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t
     init_int_argument   (&args[8], 0); // AllocationType
     init_int_argument   (&args[9], 2); // Win32Protect
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 10))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 10, injector))
         return false;
 
     injector->mapview.base = args[2].data_on_stack;
@@ -306,7 +307,7 @@ bool inject_createsection(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_inst
     init_int_argument(&args[5], 0x8000000); // AllocationAttributes = SEC_COMMIT
     init_int_argument(&args[6], injector->handle); // FileHandle
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 7))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 7, injector))
         return false;
 
     injector->createsection.handle = args[0].data_on_stack;
@@ -336,7 +337,7 @@ bool inject_queryinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance
     init_int_argument(&args[3], sizeof(dev_info));
     init_int_argument(&args[4], FileStandardInformation);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5, injector))
         return false;
 
     injector->queryinfo.out = args[2].data_on_stack;
@@ -366,7 +367,7 @@ bool inject_queryvolumeinfo(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_in
     init_int_argument(&args[3], sizeof(dev_info));
     init_int_argument(&args[4], FileFsDeviceInformation);
 
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &injector->regs, args, 5, injector))
         return false;
 
     injector->queryvolumeinfo.out = args[2].data_on_stack;

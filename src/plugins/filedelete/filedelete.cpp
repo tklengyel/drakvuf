@@ -1131,6 +1131,7 @@ static start_readfile_t start_readfile(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     }
 
     f->closing_handles.erase(thread);
+    drakvuf_chain_end(drakvuf, injector); // the first call may be set up, with its registers refused
     drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
     g_free(injector->filename);
     g_free(injector->buffer);
@@ -1606,6 +1607,7 @@ filedelete::~filedelete()
     {
         fprintf(stderr, "[FILEDELETE] thread %d:%d left in an injection reading '%s'\n",
             injector->target_pid, injector->target_tid, injector->filename ?: "");
+        drakvuf_chain_end(drakvuf, injector);
         drakvuf_remove_trap(drakvuf, injector->bp, (drakvuf_trap_free_t)free);
         g_free(injector->filename);
         g_free(injector->buffer);

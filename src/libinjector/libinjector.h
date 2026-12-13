@@ -272,16 +272,20 @@ bool inject_function_call(
 /*
  * Set up the stack for a call in regs (a copy of the callback's registers, which the plugin then passes to
  * drakvuf_set_registers), for plugins that inject without try_inject_function_call. BUSY, with the guest untouched:
- * another injection holds the thread, or the registers cannot change in this event.
- * The sample's injector leaves the thread alone from here until the plugin's chain of such calls ends: until a
- * callback in that thread changes the registers (drakvuf_set_registers) without setting up another call, which is
- * how the plugin puts the thread's registers back.
+ * another injection holds the thread, the registers cannot change in this event, or the thread is in the chain of
+ * calls of another owner.
+ * owner (not NULL) stands for the plugin's chain of such calls in this thread, e.g. the context of its task: every
+ * call of the chain passes the same one. The thread is in the owner's chain from the first call that is set up
+ * until drakvuf_chain_end(drakvuf, owner): meanwhile the sample's injector leaves the thread alone and the calls of
+ * other owners are refused there. The plugin ends the chain when it puts the thread's registers back, and wherever
+ * else it gives the chain up.
  */
 drakvuf_mutate_status_t inject_setup_stack(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     x86_registers_t* regs,
     struct argument args[],
-    int nb_args) NOEXCEPT;
+    int nb_args,
+    void* owner) NOEXCEPT;
 
 injector_status_t injector_start_app(drakvuf_t drakvuf,
     vmi_pid_t pid,

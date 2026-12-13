@@ -793,17 +793,19 @@ drakvuf_mutate_status_t inject_setup_stack(
     drakvuf_trap_info_t* info,
     x86_registers_t* regs,
     struct argument args[],
-    int nb_args)
+    int nb_args,
+    void* owner)
 {
     drakvuf_mutate_status_t res = DRAKVUF_MUTATE_FAILED;
     drakvuf_lock_and_get_vmi(drakvuf);
     // Also when the registers cannot change in this event: the call could not start, leave the stack alone
-    if (thread_busy(drakvuf, info) || drakvuf_registers_busy(drakvuf, info))
+    if (thread_busy(drakvuf, info) || drakvuf_registers_busy(drakvuf, info) ||
+        drakvuf_stack_call_refused(drakvuf, info, owner))
         res = DRAKVUF_MUTATE_BUSY;
     else if (setup_stack_marked(drakvuf, regs, args, nb_args, NULL))
     {
         // The plugin's own call runs outside the injection table: the thread is in its chain of calls from now on
-        drakvuf_stack_call_set_up(drakvuf, info);
+        drakvuf_stack_call_set_up(drakvuf, info, owner);
         res = DRAKVUF_MUTATE_OK;
     }
     drakvuf_release_vmi(drakvuf);

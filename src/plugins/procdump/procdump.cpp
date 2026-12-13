@@ -184,7 +184,7 @@ static bool inject_allocate_pool(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], 0);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3, ctx))
         return false;
 
     ctx->regs.rip = ctx->plugin->malloc_va;
@@ -203,7 +203,7 @@ static bool inject_copy_memory(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     init_int_argument(&args[2], size);
 
     auto vmi = vmi_lock_guard(drakvuf);
-    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3))
+    if (DRAKVUF_MUTATE_OK != inject_setup_stack(drakvuf, info, &ctx->regs, args, 3, ctx))
         return false;
 
     ctx->regs.rip = ctx->plugin->memcpy_va;
@@ -537,6 +537,7 @@ static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     }
 
     drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
+    drakvuf_chain_end(drakvuf, ctx);
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -550,6 +551,7 @@ static event_response_t complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     ctx->bp = nullptr;
 
     drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
+    drakvuf_chain_end(drakvuf, ctx);
     return VMI_EVENT_RESPONSE_NONE;
 }
 

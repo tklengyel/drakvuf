@@ -148,12 +148,13 @@ void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
 /*
  * A call a plugin sets up on the thread's stack (inject_setup_stack) is not in the injection table. From the first
- * one until the plugin's chain of such calls ends, an exclusive injection (the sample's injector) does not take the
- * thread: it waits for a later hit. The chain ends with the first register change of a callback in that thread that
- * did not set up another call, i.e. when the plugin puts the thread's registers back. inject_setup_stack reports
- * the call here; plugins do nothing.
+ * one until the plugin ends its chain of such calls (drakvuf_chain_end), the thread is in the chain of that owner:
+ * an exclusive injection (the sample's injector) does not take the thread, it waits for a later hit, and a call of
+ * another owner is refused there. inject_setup_stack asks before it writes the stack (refused: the thread is in
+ * the chain of another owner, or there is no owner) and reports the call it set up.
  */
-void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+bool drakvuf_stack_call_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
+void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner);
 /* drakvuf_set_registers would return BUSY now (asked before the guest is changed for a call that needs it) */
 bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
