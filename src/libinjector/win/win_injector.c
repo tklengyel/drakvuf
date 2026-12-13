@@ -167,6 +167,14 @@ static bool injector_register_thread(drakvuf_t drakvuf, injector_t injector, dra
     return true;
 }
 
+/* The registers of an injection step could not be set at all: the injection ends with an error */
+static void injector_step_failed(drakvuf_t drakvuf, injector_t injector)
+{
+    injector->rc = INJECTOR_FAILED;
+    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+}
+
 static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     (void)drakvuf;
@@ -207,6 +215,7 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 
     // The step changes info->regs itself
     drakvuf_keep_event_registers(drakvuf, info);
+    const injector_step_t step = base_injector->step;
     event_response_t event;
     switch (injector->method)
     {
@@ -240,11 +249,9 @@ static event_response_t mem_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
         }
     }
 
-    if (!base_injector->step_override)
-        base_injector->step+=1;
-
-    base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, event, true);
+    if (DRAKVUF_MUTATE_FAILED == injector_step_done(drakvuf, info, base_injector, step, event, true))
+        injector_step_failed(drakvuf, injector);
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static event_response_t wait_for_crash_of_target_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -479,6 +486,7 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     // The step changes info->regs itself
     drakvuf_keep_event_registers(drakvuf, info);
+    const injector_step_t step = base_injector->step;
     event_response_t event;
     switch (injector->method)
     {
@@ -530,11 +538,9 @@ event_response_t injector_int3_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (!injector->hijacked)
         return 0;
 
-    if (!base_injector->step_override)
-        base_injector->step+=1;
-
-    base_injector->step_override = false;
-    return handle_gprs_registers(drakvuf, info, event, true);
+    if (DRAKVUF_MUTATE_FAILED == injector_step_done(drakvuf, info, base_injector, step, event, true))
+        injector_step_failed(drakvuf, injector);
+    return VMI_EVENT_RESPONSE_NONE;
 
 }
 

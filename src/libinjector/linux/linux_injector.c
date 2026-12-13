@@ -200,6 +200,7 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
 
     // The step changes info->regs itself
     drakvuf_keep_event_registers(drakvuf, info);
+    const injector_step_t step = base_injector->step;
     event_response_t event = 0;
     switch (injector->method)
     {
@@ -230,11 +231,15 @@ event_response_t injector_int3_userspace_cb(drakvuf_t drakvuf, drakvuf_trap_info
         }
     }
 
-    // increase the step only if there is no manual override
-    if (!base_injector->step_override)
-        base_injector->step += 1;
-
-    return handle_gprs_registers(drakvuf, info, event, false);
+    // increase the step only if there is no manual override, and only when its registers are set
+    if (DRAKVUF_MUTATE_FAILED == injector_step_done(drakvuf, info, base_injector, step, event, false))
+    {
+        // they could not be set at all: the injection ends with an error
+        injector->rc = INJECTOR_FAILED;
+        free_bp_trap(drakvuf, injector, info->trap);
+        drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+    }
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)

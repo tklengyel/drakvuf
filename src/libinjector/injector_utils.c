@@ -124,19 +124,35 @@ void fall_through_step(base_injector_t injector, const injector_step_t step)
  * registers at once because the kernel structures could be affected (on Windows 7 x64 GS BASE stores a pointer to
  * the KPCR of the vCPU the registers were saved on). With now (Windows) they are set right away, not with the
  * event's answer (see drakvuf_set_registers_now).
+ * The injection moves on to its next step only when the registers of this one (step: the one that just ran) are
+ * set. BUSY (another callback of the event changed them first): the thread goes on unchanged and the same step
+ * runs again at a later hit. FAILED: they could not be set at all, the caller ends the injection.
  */
-event_response_t handle_gprs_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info, event_response_t event, bool now)
+drakvuf_mutate_status_t injector_step_done(drakvuf_t drakvuf, drakvuf_trap_info_t* info, base_injector_t injector,
+    const injector_step_t step, event_response_t event, bool now)
 {
+    drakvuf_mutate_status_t set = DRAKVUF_MUTATE_OK;
     if (event & VMI_EVENT_RESPONSE_SET_REGISTERS)
-    {
-        drakvuf_mutate_status_t set = now
+        set = now
             ? drakvuf_set_registers_now(drakvuf, info, info->regs)
             : drakvuf_set_registers(drakvuf, info, info->regs);
-        if (DRAKVUF_MUTATE_OK != set)
-            fprintf(stderr, "Injection step: the registers could not be changed in this event\n");
-        event &= ~VMI_EVENT_RESPONSE_SET_REGISTERS;
+
+    if (DRAKVUF_MUTATE_OK == set)
+    {
+        if (!injector->step_override)
+            injector->step += 1;
     }
-    return event;
+    else
+    {
+        injector->step = step;
+        if (DRAKVUF_MUTATE_BUSY == set)
+            fprintf(stderr, "Injection step: the registers could not be changed in this event, the step waits for"
+                " a later hit\n");
+        else
+            fprintf(stderr, "Injection step: failed to change the registers\n");
+    }
+    injector->step_override = false;
+    return set;
 }
 
 static gchar* kv_strescape(const gchar* str)
