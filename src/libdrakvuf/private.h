@@ -303,6 +303,11 @@ struct drakvuf
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
     GHashTable* stack_call_chains;      // key: <pid:tid>, value: struct stack_call_chain
+    /*
+     * The first trap of the current breakpoint hit whose callback was refused a change because another callback of
+     * the hit made one first: its callback runs first at the next hit (refused_trap_goes_first)
+     */
+    drakvuf_trap_t* refused_trap[MAX_DRAKVUF_VCPU];
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
     /* Summed up at drakvuf_close */

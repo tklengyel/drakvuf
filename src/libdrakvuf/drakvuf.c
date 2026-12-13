@@ -1219,6 +1219,17 @@ void drakvuf_keep_event_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     drakvuf_release_vmi(drakvuf);
 }
 
+/*
+ * The callback's change is refused because another callback of the event changed the thread first. The callbacks of
+ * an event run in the order of their traps, so the same one would lose at every hit: the first trap that loses is
+ * remembered, and after a breakpoint hit it goes to the front of the breakpoint's traps.
+ */
+static void event_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    if (info->vcpu < MAX_DRAKVUF_VCPU && !drakvuf->refused_trap[info->vcpu])
+        drakvuf->refused_trap[info->vcpu] = info->trap;
+}
+
 drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     const x86_registers_t* regs)
 {
@@ -1236,6 +1247,7 @@ drakvuf_mutate_status_t drakvuf_set_registers(drakvuf_t drakvuf, drakvuf_trap_in
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
     {
         drakvuf->register_collisions++;
+        event_change_refused(drakvuf, info);
         PRINT_DEBUG("[LIBDRAKVUF] [%ld] Registers not changed: another callback of this event changes them\n",
             info->event_uid);
     }
@@ -1271,6 +1283,7 @@ drakvuf_mutate_status_t drakvuf_set_registers_now(drakvuf_t drakvuf, drakvuf_tra
     else if (drakvuf->vmi_response_set_registers[info->vcpu])
     {
         drakvuf->register_collisions++;
+        event_change_refused(drakvuf, info);
         PRINT_DEBUG("[LIBDRAKVUF] [%ld] Registers not changed: another callback of this event changes them\n",
             info->event_uid);
     }
@@ -1293,7 +1306,12 @@ bool drakvuf_registers_busy(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (info->vcpu >= MAX_DRAKVUF_VCPU)
         return true;
     drakvuf_lock_and_get_vmi(drakvuf);
-    bool busy = drakvuf_is_foreign_callback(drakvuf, info) || drakvuf->vmi_response_set_registers[info->vcpu];
+    bool busy = drakvuf_is_foreign_callback(drakvuf, info);
+    if (!busy && drakvuf->vmi_response_set_registers[info->vcpu])
+    {
+        event_change_refused(drakvuf, info);
+        busy = true;
+    }
     drakvuf_release_vmi(drakvuf);
     return busy;
 }
@@ -1415,11 +1433,14 @@ void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 }
 
 /* A callback of the current event already changed the thread: its registers (applied when the event returns) or a
- * page fault */
+ * page fault. The injection that comes too late for the thread is refused like any other change. */
 static bool event_change_pending(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    return info->vcpu < MAX_DRAKVUF_VCPU &&
-        (drakvuf->vmi_response_set_registers[info->vcpu] || drakvuf->page_fault_pending[info->vcpu]);
+    if (info->vcpu >= MAX_DRAKVUF_VCPU ||
+        (!drakvuf->vmi_response_set_registers[info->vcpu] && !drakvuf->page_fault_pending[info->vcpu]))
+        return false;
+    event_change_refused(drakvuf, info);
+    return true;
 }
 
 /*
@@ -1514,6 +1535,7 @@ drakvuf_mutate_status_t drakvuf_request_page_fault(drakvuf_t drakvuf, drakvuf_tr
     else if (drakvuf->page_fault_pending[info->vcpu])
     {
         // Xen holds one pending event per vCPU: another callback of this event asked first
+        event_change_refused(drakvuf, info);
         PRINT_DEBUG("[LIBDRAKVUF] trap %s: a page fault is already pending on vCPU %u in this event\n",
             info->trap->name ?: "?", info->vcpu);
         res = DRAKVUF_MUTATE_BUSY;

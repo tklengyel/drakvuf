@@ -766,6 +766,26 @@ static bool memaccess_has_cb(drakvuf_t drakvuf, struct wrapper* s, vmi_mem_acces
 }
 
 /*
+ * Several callbacks of one breakpoint hit want to change the thread and only the first one that asks can. The trap
+ * whose callback was refused first in this hit (event_change_refused) moves to the front of the breakpoint's traps:
+ * its callback runs first at the next hit, so the callbacks that collide take turns, whatever the order their traps
+ * were added in.
+ */
+static void refused_trap_goes_first(drakvuf_t drakvuf, struct wrapper* s, unsigned int vcpu)
+{
+    if (vcpu >= MAX_DRAKVUF_VCPU || !drakvuf->refused_trap[vcpu])
+        return;
+
+    drakvuf_trap_t* trap = drakvuf->refused_trap[vcpu];
+    drakvuf->refused_trap[vcpu] = NULL;
+    if (s->traps && s->traps->data != trap && g_slist_find(s->traps, trap))
+    {
+        s->traps = g_slist_remove(s->traps, trap);
+        s->traps = g_slist_prepend(s->traps, trap);
+    }
+}
+
+/*
  * Call a breakpoint callback (real or simulated INT3). With the active callback check, only the injection's
  * own traps run in a thread an injection owns.
  */
@@ -876,6 +896,8 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 PRINT_DEBUG("Simulated INT3 event vCPU %u altp2m:%u CR3: 0x%"PRIx64" PA=0x%"PRIx64" RIP=0x%"PRIx64"\n",
                     event->vcpu_id, event->slat_id, event->x86_regs->cr3, pa, event->x86_regs->rip);
 
+                if (event->vcpu_id < MAX_DRAKVUF_VCPU)
+                    drakvuf->refused_trap[event->vcpu_id] = NULL;
                 loop = sbp->traps;
                 while (loop)
                 {
@@ -884,6 +906,7 @@ static event_response_t _pre_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
                     loop = loop->next;
                     call_active_trap_cb(drakvuf, &trap_info);
                 }
+                refused_trap_goes_first(drakvuf, sbp, event->vcpu_id);
             }
         }
         drakvuf->in_callback = 0;
@@ -1070,6 +1093,8 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
     if (s->traps && !drakvuf_is_ignored_process(drakvuf, pid))
     {
         drakvuf->in_callback = 1;
+        if (trap_info.vcpu < MAX_DRAKVUF_VCPU)
+            drakvuf->refused_trap[trap_info.vcpu] = NULL;
         GSList* lists[2] = {drakvuf->catchall_breakpoint, s->traps};
         // catchall breakpoint will not be fired
         // if there are no "normal" subscribers for this trap
@@ -1083,6 +1108,7 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
                 loop = loop->next;
             }
         }
+        refused_trap_goes_first(drakvuf, s, trap_info.vcpu);
 
         /* Check that RIP has changed (the registers are set when the event returns, see apply_registers below).
          *
