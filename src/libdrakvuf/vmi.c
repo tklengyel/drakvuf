@@ -1892,6 +1892,12 @@ bool inject_trap_pa(drakvuf_t drakvuf,
 
     if ( !remapped_gfn )
     {
+        if ( g_hash_table_size(drakvuf->remapped_gfns) >= MAX_SHADOW_PAGES )
+        {
+            PRINT_DEBUG("The limit of %u shadow pages is reached\n", MAX_SHADOW_PAGES);
+            goto err_exit;
+        }
+
         remapped_gfn = (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
         if ( !remapped_gfn )
             goto err_exit;
