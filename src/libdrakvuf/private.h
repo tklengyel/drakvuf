@@ -175,6 +175,13 @@ typedef struct bitfield* bitfield_t;
 bool drakvuf_is_foreign_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_foreign_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const char* what);
 
+/* A plugin's chain of inject_setup_stack calls in a thread */
+struct stack_call_chain
+{
+    void* owner;
+    gint64 last_call; // g_get_monotonic_time() of the last call the owner set up
+};
+
 struct drakvuf
 {
     char* dom_name;
@@ -295,13 +302,14 @@ struct drakvuf
     x86_registers_t event_regs[MAX_DRAKVUF_VCPU];
     GHashTable* injections_in_progress; // key: <pid:tid>
     GHashTable* exclusive_injections;   // key: <pid:tid>, value: owner (the data of the sample injector's traps)
-    GHashTable* stack_call_chains;      // key: <pid:tid>, value: owner of the chain of inject_setup_stack calls there
+    GHashTable* stack_call_chains;      // key: <pid:tid>, value: struct stack_call_chain
     /* A page fault was requested on the vCPU in the current event (reset when an event starts) */
     bool page_fault_pending[MAX_DRAKVUF_VCPU];
     /* Summed up at drakvuf_close */
     uint64_t refused_changes;     // changes refused in threads owned by an injection (drakvuf_foreign_change_refused)
     uint64_t register_collisions; // register changes refused: another callback of the event changed them first
     uint64_t chain_waits;         // attempts of an exclusive injection that waited for a plugin's chain of calls
+    uint64_t chains_expired;      // chains of calls dropped: not ended within DRAKVUF_CHAIN_TTL_SEC of the last call
     /* Warnings printed once: a legacy plugin changed info->regs, a plugin called inject_function_call */
     bool legacy_regs_warned;
     bool deprecated_inject_warned;

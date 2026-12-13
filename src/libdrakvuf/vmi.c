@@ -2410,7 +2410,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
-    drakvuf->stack_call_chains = g_hash_table_new(g_direct_hash, g_direct_equal);
+    drakvuf->stack_call_chains = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 
     unsigned int i;
     /*

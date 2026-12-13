@@ -140,6 +140,9 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
     if (drakvuf->chain_waits)
         fprintf(stderr, "[LIBDRAKVUF] the injection waited %" PRIu64 " time(s) for a thread in a plugin's chain of"
             " calls\n", drakvuf->chain_waits);
+    if (drakvuf->chains_expired)
+        fprintf(stderr, "[LIBDRAKVUF] %" PRIu64 " chain(s) of calls dropped: not ended (drakvuf_chain_end) within"
+            " %d s of their last call\n", drakvuf->chains_expired, DRAKVUF_CHAIN_TTL_SEC);
 
     drakvuf_lock_and_get_vmi(drakvuf);
 
@@ -1350,25 +1353,51 @@ void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return value;
 }
 
+/*
+ * Somebody else asks for the thread of a chain whose owner set up no call for DRAKVUF_CHAIN_TTL_SEC: the chain is
+ * taken for abandoned (its plugin left it without drakvuf_chain_end, or the thread is gone and another one got its
+ * id) and dropped.
+ */
+static bool stack_call_chain_expired(drakvuf_t drakvuf, drakvuf_trap_info_t* info, struct stack_call_chain* chain)
+{
+    if (g_get_monotonic_time() - chain->last_call < DRAKVUF_CHAIN_TTL_SEC * G_USEC_PER_SEC)
+        return false;
+    drakvuf->chains_expired++;
+    PRINT_DEBUG("[LIBDRAKVUF] the chain of calls in thread %d:%u was not ended within %d s of its last call:"
+        " dropped\n", info->proc_data.pid, info->proc_data.tid, DRAKVUF_CHAIN_TTL_SEC);
+    g_hash_table_remove(drakvuf->stack_call_chains, injection_key(info));
+    return true;
+}
+
 bool drakvuf_stack_call_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner)
 {
+    bool refused = true;
     drakvuf_lock_and_get_vmi(drakvuf);
-    gpointer current = g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info));
+    struct stack_call_chain* chain = g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info));
+    if (owner)
+        refused = chain && chain->owner != owner && !stack_call_chain_expired(drakvuf, info, chain);
     drakvuf_release_vmi(drakvuf);
-    return !owner || (current && current != owner);
+    return refused;
 }
 
 void drakvuf_stack_call_set_up(drakvuf_t drakvuf, drakvuf_trap_info_t* info, void* owner)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
-    g_hash_table_insert(drakvuf->stack_call_chains, injection_key(info), owner);
+    struct stack_call_chain* chain = g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info));
+    if (!chain)
+    {
+        chain = g_malloc0(sizeof(struct stack_call_chain));
+        g_hash_table_insert(drakvuf->stack_call_chains, injection_key(info), chain);
+    }
+    chain->owner = owner;
+    chain->last_call = g_get_monotonic_time();
     drakvuf_release_vmi(drakvuf);
 }
 
 static gboolean chain_of_owner(gpointer key, gpointer value, gpointer owner)
 {
     UNUSED(key);
-    return value == owner;
+    return ((struct stack_call_chain*)value)->owner == owner;
 }
 
 void drakvuf_chain_end(drakvuf_t drakvuf, void* owner)
@@ -1399,7 +1428,8 @@ static bool event_change_pending(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
  */
 static bool stack_call_chain_open(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    if (!g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info)))
+    struct stack_call_chain* chain = g_hash_table_lookup(drakvuf->stack_call_chains, injection_key(info));
+    if (!chain || stack_call_chain_expired(drakvuf, info, chain))
         return false;
     drakvuf->chain_waits++;
     return true;

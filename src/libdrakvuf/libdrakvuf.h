@@ -878,7 +878,11 @@ static inline bool drakvuf_vmi_response_set_gpr_registers(drakvuf_t drakvuf, dra
  * owners may use the thread again. The plugin calls it wherever it leaves the chain, also when it gives up (a
  * failed or refused step, its traps removed, the plugin stops). Not in a callback of the thread is fine, and so is
  * an owner without a chain.
+ * A chain that is left open does not keep its thread for good: when the injector or another owner asks for the
+ * thread DRAKVUF_CHAIN_TTL_SEC after the last call the owner set up, the chain is dropped (counted, and summed up
+ * when DRAKVUF exits).
  */
+#define DRAKVUF_CHAIN_TTL_SEC 30
 void drakvuf_chain_end(drakvuf_t drakvuf, void* owner);
 
 /* The plug-in is called "active" if it injects function call. */
