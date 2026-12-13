@@ -305,6 +305,12 @@ event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
         return VMI_EVENT_RESPONSE_NONE;
 
     auto hook = this->createReturnHook<linux_syscall_data>(info, &linux_syscalls::linux_ret_cb, info->trap->name);
+    if (!hook)
+    {
+        PRINT_DEBUG("[SYSCALLS] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<linux_syscall_data>(hook->trap_);
     params->setResultCallParams(drakvuf, info);
 
