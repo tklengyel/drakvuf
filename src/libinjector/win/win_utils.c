@@ -103,6 +103,7 @@
 ***************************************************************************/
 
 #include "win_utils.h"
+#include "methods/win_createproc.h"
 
 unicode_string_t* convert_utf8_to_utf16(char const* str)
 {
@@ -256,6 +257,7 @@ void free_injector(injector_t injector)
     PRINT_DEBUG("Injector freed\n");
 
     free_memtraps(injector);
+    remove_createproc_wait_trap(injector);
 
     vmi_free_unicode_str(injector->target_file_us);
     vmi_free_unicode_str(injector->cwd_us);
@@ -263,6 +265,7 @@ void free_injector(injector_t injector)
     vmi_free_unicode_str(injector->shellexec_args_us);
     vmi_free_unicode_str(injector->expanded_target);
 
+    g_free(injector->shellexec_args);
     g_free((void*)injector->binary);
     g_free((void*)injector->payload);
     g_free((void*)injector);
@@ -277,6 +280,20 @@ void print_win_injection_info(output_format_t format, const char* file, injector
 {
     const char* process_name = "";
     const char* arguments = "";
+
+    if (injector->method == INJECT_METHOD_SHELLEXEC)
+    {
+        process_name = file;
+        arguments = injector->shellexec_args ? injector->shellexec_args : "";
+        if (injector->expanded_target && injector->expanded_target->contents)
+            process_name = (const char*)injector->expanded_target->contents;
+
+        print_injection_info(format, injector->method,
+            injector->result, injector->target_pid,
+            injector->pid, injector->tid, process_name,
+            arguments, &injector->error_code);
+        return;
+    }
 
     const char* splitter = " ";
     const char* begin_proc_name = file;

@@ -112,6 +112,55 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
 static bool setup_wait_for_injected_process_trap(injector_t injector);
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
+static void free_createproc_wait_trap(drakvuf_trap_t* trap)
+{
+    g_free(trap);
+}
+
+void remove_createproc_wait_trap(injector_t injector)
+{
+    if (!injector || !injector->createproc_wait_trap)
+        return;
+
+    drakvuf_remove_trap(injector->drakvuf, injector->createproc_wait_trap, free_createproc_wait_trap);
+    injector->createproc_wait_trap = NULL;
+}
+
+static void finish_after_detection(drakvuf_t drakvuf, injector_t injector)
+{
+    if (!injector->resumed)
+        return;
+
+    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    drakvuf_interrupt(drakvuf, SIGINT);
+}
+
+static event_response_t handle_resume_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    injector_t injector = info->trap->data;
+
+    PRINT_DEBUG("Resume RAX: 0x%lx\n", info->regs->rax);
+
+    if (info->regs->rax != 1)
+    {
+        injector->rc = INJECTOR_FAILED;
+        fprintf(stderr, "Failed to resume\n");
+        return cleanup(drakvuf, info);
+    }
+
+    if (!injector->detected)
+        injector->rc = INJECTOR_SUCCEEDED;
+
+    PRINT_DEBUG("Resume successful\n");
+    memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
+
+    injector->resumed = true;
+    if (injector->detected)
+        finish_after_detection(drakvuf, injector);
+
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
 event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
@@ -168,20 +217,7 @@ event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         }
         case STEP3: // We are now in the return path from ResumeThread
         {
-            PRINT_DEBUG("Resume RAX: 0x%lx\n", info->regs->rax);
-
-            injector->rc = (info->regs->rax == 1) ? INJECTOR_SUCCEEDED : INJECTOR_FAILED;
-
-            if (injector->rc == INJECTOR_FAILED)
-            {
-                fprintf(stderr, "Failed to resume\n");
-                return cleanup(drakvuf, info);
-            }
-            PRINT_DEBUG("Resume successful\n");
-            memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
-
-            injector->resumed = true;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return handle_resume_return(drakvuf, info);
         }
         case STEP4: // exit loop
         {
@@ -216,6 +252,7 @@ static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (injector->rc == INJECTOR_SUCCEEDED)
         injector->rc = INJECTOR_FAILED;
 
+    remove_createproc_wait_trap(injector);
     drakvuf_remove_trap(drakvuf, info->trap, NULL);
     drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
 
@@ -283,7 +320,7 @@ static event_response_t wait_for_termination_cb(drakvuf_t drakvuf, drakvuf_trap_
         return 0;
 
     PRINT_DEBUG("Termination of process detected\n");
-    drakvuf_remove_trap(drakvuf, info->trap, (drakvuf_trap_free_t)free);
+    remove_createproc_wait_trap(injector);
 
     if (!exit_code)
     {
@@ -302,10 +339,45 @@ static event_response_t wait_for_termination_cb(drakvuf_t drakvuf, drakvuf_trap_
     // Same reasoning as wait_for_injected_process_cb(): this trap already
     // gives a reliable, immediate signal, so finish now instead of waiting
     // for the STEP4 loop to notice via the original hijack breakpoint.
-    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
-    drakvuf_interrupt(drakvuf, SIGINT);
+    finish_after_detection(drakvuf, injector);
 
     return 0;
+}
+
+static bool setup_wait_for_termination_trap(drakvuf_t drakvuf, injector_t injector)
+{
+    addr_t rva;
+
+    if (!drakvuf_get_kernel_symbol_rva(drakvuf, "NtTerminateProcess", &rva))
+    {
+        fprintf(stderr, "Failed to find NtTerminateProcess RVA!\n");
+        return false;
+    }
+
+    drakvuf_trap_t* trap = g_try_malloc0(sizeof(drakvuf_trap_t));
+    if (!trap)
+        return false;
+
+    trap->type = BREAKPOINT;
+    trap->name = "terminate_proc";
+    trap->cb = wait_for_termination_cb;
+    trap->data = injector;
+    trap->breakpoint.lookup_type = LOOKUP_PID;
+    trap->breakpoint.pid = 4;
+    trap->breakpoint.addr_type = ADDR_RVA;
+    trap->breakpoint.module = "ntoskrnl.exe";
+    trap->breakpoint.rva = rva;
+    trap->ttl = UNLIMITED_TTL;
+
+    if (!drakvuf_add_trap(injector->drakvuf, trap))
+    {
+        fprintf(stderr, "Failed to setup wait_for_termination_cb trap!\n");
+        g_free(trap);
+        return false;
+    }
+
+    injector->createproc_wait_trap = trap;
+    return true;
 }
 
 static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -316,34 +388,15 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
         return 0;
 
     PRINT_DEBUG("Process start detected %i -> 0x%lx\n", injector->pid, info->regs->cr3);
-    drakvuf_remove_trap(drakvuf, info->trap, (drakvuf_trap_free_t)free);
+    remove_createproc_wait_trap(injector);
 
     if (injector->wait_for_exit)
     {
-        addr_t rva;
-
-        if (!drakvuf_get_kernel_symbol_rva(drakvuf, "NtTerminateProcess", &rva))
+        if (!setup_wait_for_termination_trap(drakvuf, injector))
         {
-            fprintf(stderr, "Failed to find NtTerminateProcess RVA!\n");
-            return 0;
-        }
-
-        drakvuf_trap_t* trap = g_try_malloc0(sizeof(drakvuf_trap_t));
-        trap->type = BREAKPOINT;
-        trap->name = "terminate_proc";
-        trap->cb = wait_for_termination_cb;
-        trap->data = injector;
-        trap->breakpoint.lookup_type = LOOKUP_PID;
-        trap->breakpoint.pid = 4;
-        trap->breakpoint.addr_type = ADDR_RVA;
-        trap->breakpoint.module = "ntoskrnl.exe";
-        trap->breakpoint.rva = rva;
-        trap->ttl = UNLIMITED_TTL;
-
-        if (!drakvuf_add_trap(injector->drakvuf, trap))
-        {
-            fprintf(stderr, "Failed to setup wait_for_termination_cb trap!\n");
-            return 0;
+            injector->rc = INJECTOR_FAILED;
+            drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+            drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
         }
     }
     else
@@ -360,8 +413,7 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
         // intermittent/indefinite hangs reported in #1758: detection already
         // succeeded here, so finish immediately instead of depending on a
         // second, unrelated event that may never arrive in time.
-        drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
-        drakvuf_interrupt(drakvuf, SIGINT);
+        finish_after_detection(drakvuf, injector);
     }
 
     return 0;
@@ -371,6 +423,9 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
 static bool setup_wait_for_injected_process_trap(injector_t injector)
 {
     drakvuf_trap_t* trap = g_try_malloc0(sizeof(drakvuf_trap_t));
+    if (!trap)
+        return false;
+
     trap->type = REGISTER;
     trap->regaccess.type = CR3;
     trap->cb = wait_for_injected_process_cb;
@@ -378,8 +433,10 @@ static bool setup_wait_for_injected_process_trap(injector_t injector)
     if (!drakvuf_add_trap(injector->drakvuf, trap))
     {
         fprintf(stderr, "Failed to setup wait_for_injected_process trap!\n");
+        g_free(trap);
         return false;
     }
+    injector->createproc_wait_trap = trap;
     PRINT_DEBUG("Waiting for injected process\n");
     return true;
 }

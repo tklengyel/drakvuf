@@ -148,6 +148,7 @@ struct injector
     unicode_string_t* cwd_us;
     unicode_string_t* shellexec_verb_us;
     unicode_string_t* shellexec_args_us;
+    char* shellexec_args;
     bool break_loop_on_detection;
 
     // Internal:
@@ -193,6 +194,8 @@ struct injector
 
     // exitthread: the CR3 trap that waits for the thread to exit, removed when the injection ends
     drakvuf_trap_t* exit_wait_trap;
+    // createproc: the CR3 or NtTerminateProcess trap waiting for start/exit, removed when injection ends
+    drakvuf_trap_t* createproc_wait_trap;
 
     // Used only on x64
     size_t offsets[OFFSET_MAX];

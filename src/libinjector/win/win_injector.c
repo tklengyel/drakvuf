@@ -545,6 +545,8 @@ static bool inject(drakvuf_t drakvuf, injector_t injector)
         injector->rc = INJECTOR_TIMEOUTED;
 
     free_memtraps(injector);
+    remove_createproc_wait_trap(injector);
+    drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
 
     drakvuf_remove_trap(drakvuf, &trap, NULL);
     drakvuf_remove_trap(drakvuf, &trap_crashreporter, NULL);
@@ -657,6 +659,39 @@ file_methods_init:
     return injector->exec_func != 0;
 }
 
+static char* join_shellexec_args(int args_count, const char** args)
+{
+    if (args_count <= 0 || !args)
+        return NULL;
+
+    GString* joined = g_string_new(args[0]);
+    for (int i = 1; i < args_count; i++)
+    {
+        g_string_append_c(joined, ' ');
+        g_string_append(joined, args[i]);
+    }
+    return g_string_free(joined, FALSE);
+}
+
+static bool init_shellexec_args(int args_count, const char** args, char** out_args, unicode_string_t** out_args_us)
+{
+    if (args_count <= 0)
+        return true;
+
+    char* joined = join_shellexec_args(args_count, args);
+    unicode_string_t* joined_us = convert_utf8_to_utf16(joined);
+    if (!joined_us)
+    {
+        PRINT_DEBUG("Unable to convert shellexec args from utf8 to utf16\n");
+        g_free(joined);
+        return false;
+    }
+
+    *out_args = joined;
+    *out_args_us = joined_us;
+    return true;
+}
+
 injector_t initialize_injector(
     drakvuf_t drakvuf,
     vmi_pid_t pid,
@@ -678,6 +713,7 @@ injector_t initialize_injector(
     unicode_string_t* cwd_us = NULL;
     unicode_string_t* shellexec_verb_us = NULL;
     unicode_string_t* shellexec_args_us = NULL;
+    char* shellexec_args = NULL;
 
     if (!target_file_us)
     {
@@ -705,14 +741,9 @@ injector_t initialize_injector(
         }
     }
 
-    if (args_count > 0)
+    if (!init_shellexec_args(args_count, args, &shellexec_args, &shellexec_args_us))
     {
-        shellexec_args_us = convert_utf8_to_utf16(args[0]);
-        if (!shellexec_args_us)
-        {
-            PRINT_DEBUG("Unable to convert shellexec args from utf8 to utf16\n");
-            goto error;
-        }
+        goto error;
     }
 
     injector_t injector = (injector_t)g_try_malloc0(sizeof(struct injector));
@@ -728,6 +759,7 @@ injector_t initialize_injector(
     injector->cwd_us = cwd_us;
     injector->shellexec_verb_us = shellexec_verb_us;
     injector->shellexec_args_us = shellexec_args_us;
+    injector->shellexec_args = shellexec_args;
     injector->method = method;
     injector->global_search = global_search;
     injector->wait_for_exit = wait_for_exit;
@@ -748,6 +780,7 @@ error:
     vmi_free_unicode_str(cwd_us);
     vmi_free_unicode_str(shellexec_verb_us);
     vmi_free_unicode_str(shellexec_args_us);
+    g_free(shellexec_args);
     return NULL;
 }
 
