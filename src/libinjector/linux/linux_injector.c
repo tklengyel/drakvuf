@@ -276,6 +276,7 @@ static event_response_t wait_for_target_process_cb(drakvuf_t drakvuf, drakvuf_tr
     {
         PRINT_DEBUG("Usermode Trap Addr: %lx\n", info->regs->rcx);
         injector->bp = bp;
+        injector->traps = g_slist_prepend(injector->traps, bp);
 
         // Unsubscribe from the trap
         drakvuf_remove_trap(drakvuf, info->trap, NULL);
@@ -443,6 +444,8 @@ static bool inject(drakvuf_t drakvuf, linux_injector_t injector)
     drakvuf_remove_trap(drakvuf, &trap_exit, NULL);
     // the target thread may never have made a system call
     remove_wait_trap(drakvuf, injector, &trap);
+    // an injection that was broken off did not get to remove its int3 traps
+    free_bp_traps(drakvuf, injector);
 
     if (injector->injection_registered)
     {

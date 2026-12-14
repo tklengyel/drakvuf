@@ -269,11 +269,14 @@ static bool setup_mmap_trap(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if ( drakvuf_add_trap(drakvuf, injector->bp) )
     {
         PRINT_DEBUG("mmap trap successful\n");
+        injector->traps = g_slist_prepend(injector->traps, injector->bp);
         return true;
     }
     else
     {
         fprintf(stderr, "Couldn't trap mmap location\n");
+        g_free(injector->bp);
+        injector->bp = NULL;
         return false;
     }
 }
