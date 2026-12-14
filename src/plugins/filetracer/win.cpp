@@ -287,7 +287,10 @@ std::tuple<bool, win_objattrs_t> win_filetracer::objattr_read(drakvuf_t drakvuf,
     uint32_t obj_attr = 0;
     ctx.addr = attrs + this->offsets[_OBJECT_ATTRIBUTES_Attributes];
     if ( VMI_SUCCESS != vmi_read_32(vmi, &ctx, &obj_attr) )
+    {
+        g_free(file_path);
         return {};
+    }
 
     auto file_attr = parse_flags(obj_attr, object_attrs, this->m_output_format, "Attributes=0");
 
@@ -548,6 +551,8 @@ void win_filetracer::print_file_net_info(drakvuf_t drakvuf, drakvuf_trap_info_t*
             keyval("Status", fmt::Xval(status))
         );
     }
+
+    g_free(filename_);
 }
 
 void win_filetracer::print_file_query_attributes(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const win_objattrs_t& attrs, const file_basic_information_t& file_info, uint64_t status)
