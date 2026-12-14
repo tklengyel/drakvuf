@@ -108,4 +108,5 @@
 #include "win_utils.h"
 
 event_response_t handle_createproc(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+void remove_createproc_wait_trap(injector_t injector);
 #endif
