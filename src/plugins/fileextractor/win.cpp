@@ -1468,8 +1468,13 @@ void win_fileextractor::calc_checksum(task_t& task)
     if (!fp)
         return;
 
-    fseek(fp, 0, SEEK_END);
-    uint64_t size = ftell(fp);
+    long end_pos = (fseek(fp, 0, SEEK_END) == 0) ? ftell(fp) : -1;
+    if (end_pos < 0)
+    {
+        fclose(fp);
+        return;
+    }
+    uint64_t size = end_pos;
 
     task.file_size = size;
     if (this->hash_size && ( task.file_size > this->hash_size ))
@@ -1479,22 +1484,29 @@ void win_fileextractor::calc_checksum(task_t& task)
         return;
     }
 
-    fseek(fp, 0, SEEK_SET);
-    char* list = new char[4096];
-    int  numread;
-    GChecksum* checksum = nullptr;
-    checksum = g_checksum_new(G_CHECKSUM_SHA256);
-
-    do
+    if (fseek(fp, 0, SEEK_SET) != 0)
     {
-        numread = fread(list, sizeof(char), 4096, fp );
-        g_checksum_update(checksum, (const unsigned char*)list, numread);
-    } while ((uint64_t)ftell(fp) < size);
+        fclose(fp);
+        return;
+    }
+
+    unsigned char list[4096];
+    size_t numread;
+    GChecksum* checksum = g_checksum_new(G_CHECKSUM_SHA256);
+
+    while ((numread = fread(list, sizeof(list[0]), sizeof(list), fp)) > 0)
+        g_checksum_update(checksum, list, numread);
+
+    if (ferror(fp))
+    {
+        g_checksum_free(checksum);
+        fclose(fp);
+        return;
+    }
 
     task.file_size = size;
     task.file_sha256 = g_checksum_get_string(checksum);
     g_checksum_free(checksum);
-    delete [] list;
     fclose(fp);
     return;
 }
@@ -1590,9 +1602,13 @@ void win_fileextractor::update_file_metadata(drakvuf_trap_info_t* info,
     FILE* fp = fopen(file.data(), "r+");
     if (!fp)
         return;
-    fseek(fp, 0, SEEK_END);
-    uint64_t size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
+    long end_pos = (fseek(fp, 0, SEEK_END) == 0) ? ftell(fp) : -1;
+    if (end_pos < 0 || fseek(fp, 0, SEEK_SET) != 0)
+    {
+        fclose(fp);
+        return;
+    }
+    uint64_t size = end_pos;
 
     // NULL-terminate buffer to avoid "heap-buffer-overflow"
     auto buf = std::make_unique<char[]>(size+1);
@@ -1656,10 +1672,17 @@ bool win_fileextractor::save_file_chunk_rb(int file_sequence_number, uint64_t cu
     if (!fp) return false;
 
     // check for special offset
+    int seek_ret;
     if (!((currentoffset & 0xffffffff) ^ FILE_WRITE_TO_END_OF_FILE))
-        fseek(fp, 0, SEEK_END);
+        seek_ret = fseek(fp, 0, SEEK_END);
     else
-        fseek(fp, currentoffset, SEEK_SET);
+        seek_ret = fseek(fp, currentoffset, SEEK_SET);
+
+    if (seek_ret != 0)
+    {
+        fclose(fp);
+        return false;
+    }
 
     bool success = (fwrite(buffer, size, 1, fp) == 1);
     fclose(fp);
