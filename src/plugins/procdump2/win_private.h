@@ -230,7 +230,7 @@ static inline std::string to_str(procdump_stage stage)
 struct return_ctx
 {
 private:
-    uint64_t m_stack_marker;
+    uint64_t m_stack_marker{0};
 
 public:
     vmi_pid_t ret_pid{0};
