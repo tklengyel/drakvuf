@@ -116,7 +116,8 @@ char* win_get_filename_from_handle(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     addr_t obj = drakvuf_get_obj_by_handle(drakvuf, process, handle);
     if (!obj) return NULL;
 
-    unicode_string_t* us = drakvuf_read_unicode(drakvuf, info, obj + drakvuf->offsets[OBJECT_HEADER_BODY] + drakvuf->offsets[FILEOBJECT_NAME]);
+    unicode_string_t* us = drakvuf_read_unicode_va(drakvuf,
+            obj + drakvuf->offsets[OBJECT_HEADER_BODY] + drakvuf->offsets[FILEOBJECT_NAME], 0);
     if (!us) return NULL;
 
     char* filename = (char*)us->contents;
