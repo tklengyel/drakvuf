@@ -188,7 +188,7 @@ void linux_procdump::read_vm(drakvuf_t drakvuf, vmi_instance_t vmi, vm_area_info
 
     std::vector<void*> access_ptrs(num_pages, nullptr);
 
-    if (VMI_SUCCESS == vmi_mmap_guest(vmi, &ctx, num_pages, PROT_READ, access_ptrs.data()))
+    if (VMI_SUCCESS == drakvuf_mmap_guest_ro(drakvuf, &ctx, num_pages, access_ptrs.data()))
     {
         for (size_t i = 0; i < num_pages; ++i)
         {

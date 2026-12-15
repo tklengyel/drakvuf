@@ -112,6 +112,7 @@
 
 #include <glib.h>
 #include "plugins/plugins_ex.h"
+#include <libinjector/libinjector.h>
 
 class userhook; // Forward declaration.
 
@@ -312,7 +313,7 @@ void trap_loaded_dll_targets(drakvuf_t drakvuf, dll_t* dll_meta, addr_t process_
 event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta);
 event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta);
 
-bool inject_copy_memory(userhook* plugin, drakvuf_t drakvuf,
+drakvuf_mutate_status_t inject_copy_memory(userhook* plugin, drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     event_response_t (*cb)(drakvuf_t, drakvuf_trap_info_t*),
     uint64_t* stack_marker,

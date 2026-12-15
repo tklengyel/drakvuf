@@ -247,11 +247,14 @@ bool setup_post_syscall_trap(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_
     if ( drakvuf_add_trap(drakvuf, injector->bp) )
     {
         PRINT_DEBUG("Post syscall trap success\n");
+        injector->traps = g_slist_prepend(injector->traps, injector->bp);
         return true;
     }
     else
     {
         fprintf(stderr, "Couldn't trap next instruction after syscall\n");
+        g_free(injector->bp);
+        injector->bp = NULL;
         return false;
     }
 }
@@ -281,8 +284,15 @@ bool save_rip_for_ret(drakvuf_t drakvuf, x86_registers_t* regs)
 
 void free_bp_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_t* trap)
 {
+    injector->traps = g_slist_remove(injector->traps, trap);
     drakvuf_remove_trap(drakvuf, trap, (drakvuf_trap_free_t)g_free);
     injector->bp = NULL;
+}
+
+void free_bp_traps(drakvuf_t drakvuf, linux_injector_t injector)
+{
+    while (injector->traps)
+        free_bp_trap(drakvuf, injector, (drakvuf_trap_t*)injector->traps->data);
 }
 
 void injector_free_linux(linux_injector_t injector)

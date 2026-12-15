@@ -127,6 +127,8 @@ struct procdump_ctx
     vmi_pid_t ppid = 0;
     uint32_t tid = 0;
     addr_t target_rsp = 0;
+    // The thread's registers as this plugin changes them in the current callback (set with drakvuf_set_registers)
+    x86_registers_t regs = {};
     string name;
     procdump* plugin = nullptr;
     drakvuf_trap_t* bp = nullptr;

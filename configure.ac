@@ -660,6 +660,15 @@ if test x$threadsafety = xyes; then
   AC_DEFINE_UNQUOTED(ENABLE_THREADSAFETY, 1, "")
 fi
 
+AC_ARG_ENABLE([legacy_plugin_api],
+  [AS_HELP_STRING([--enable-legacy-plugin-api],
+    [Let plugins change the guest with LibVMI and info->regs directly, at their own risk @<:@no@:>@])],
+  [legacy_plugin_api="$enableval"],
+  [legacy_plugin_api="no"])
+if test x$legacy_plugin_api = xyes; then
+  CPPFLAGS="$CPPFLAGS -DDRAKVUF_LEGACY_PLUGIN_API -Wno-error=deprecated-declarations"
+fi
+
 AC_ARG_ENABLE([output_buffering],
   [AS_HELP_STRING([--disable-ouput-buffering],
     [Disable TTY output buffering @<:@yes@:>@])],

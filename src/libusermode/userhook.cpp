@@ -269,10 +269,11 @@ static dll_t* get_pending_dll(drakvuf_t drakvuf, drakvuf_trap_info* info, userho
 static bool is_already_hooked(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, const mmvad_info_t* mmvad)
 {
     proc_data_t proc_data = get_proc_data(drakvuf, info);
+    // Any entry: an entry left pending by another thread (e.g. the injector's) must not hide a hooked one
     if (auto it = plugin->loaded_dlls.find(proc_data.pid); it != plugin->loaded_dlls.end())
         for (auto const& dll_meta : it->second)
-            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12)
-                return dll_meta.v.is_hooked;
+            if (dll_meta.v.real_dll_base == mmvad->starting_vpn << 12 && dll_meta.v.is_hooked)
+                return true;
     return false;
 }
 
@@ -476,10 +477,33 @@ void trap_loaded_dll_targets(drakvuf_t drakvuf, dll_t* dll_meta, addr_t process_
     }
 }
 
+/* another entry of the process has this DLL hooked already */
+static bool is_hooked_elsewhere(userhook* plugin, vmi_pid_t pid, const dll_t* dll_meta)
+{
+    if (auto it = plugin->loaded_dlls.find(pid); it != plugin->loaded_dlls.end())
+        for (auto const& other : it->second)
+            if (&other != dll_meta && other.v.is_hooked && other.v.real_dll_base == dll_meta->v.real_dll_base)
+                return true;
+    return false;
+}
+
 static event_response_t perform_hooking(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
 {
-    if (!plugin->is_target_process(drakvuf, get_proc_data(drakvuf, info)))
+    auto proc_data = get_proc_data(drakvuf, info);
+    if (!plugin->is_target_process(drakvuf, proc_data))
         return VMI_EVENT_RESPONSE_NONE;
+
+    // This thread's entry waited (its page faults were refused, e.g. while the thread belonged to an injection) and
+    // another thread hooked the DLL meanwhile: nothing left to do, and no second hook
+    if (!dll_meta->v.is_hooked && !dll_meta->in_progress && is_hooked_elsewhere(plugin, proc_data.pid, dll_meta))
+    {
+        // The thread's page fault, if one was requested, is over. In injection mode such an entry has no call
+        // outstanding, and the count there is global: it must not take away another thread's
+        if (!plugin->injection_mode)
+            plugin->decrement_injection_in_progress_count(proc_data);
+        dll_meta->v.is_hooked = true;
+        return VMI_EVENT_RESPONSE_NONE;
+    }
 
     bool was_hooked = dll_meta->v.is_hooked;
 
@@ -614,7 +638,14 @@ static void try_hook_ntdll(drakvuf_t drakvuf, drakvuf_trap_info_t* info, userhoo
             return;
         }
 
-        if (auto dll_meta = create_dll_meta(drakvuf, info, plugin, mmvad); dll_meta)
+        // A retry in the same thread (its page fault was refused, e.g. the thread belongs to an injection) continues
+        // the pending entry instead of adding another one
+        dll_t* dll_meta = get_pending_dll(drakvuf, info, plugin);
+        if (dll_meta && dll_meta->v.real_dll_base != mmvad->starting_vpn << 12)
+            dll_meta = nullptr;
+        if (!dll_meta)
+            dll_meta = create_dll_meta(drakvuf, info, plugin, mmvad);
+        if (dll_meta)
         {
             perform_hooking(drakvuf, info, plugin, dll_meta);
             ctx->is_hooked = dll_meta->v.is_hooked;

@@ -116,6 +116,8 @@ c_sources = injector.c  injector_stack.c debug_helpers.c injector_utils.c \
 	linux/methods/linux_shellcode.c linux/methods/linux_write_file.c linux/methods/linux_read_file.c linux/methods/linux_execve.c
 
 AM_CPPFLAGS = -I$(top_srcdir) -I$(top_srcdir)/src -I$(srcdir) -I$(srcdir)/linux -I$(srcdir)/win
+# may use the LibVMI calls that libdrakvuf.h poisons for plugins
+AM_CPPFLAGS += -DLIBDRAKVUF_INTERNAL
 AM_CPPFLAGS += $(GLIB_CFLAGS)
 AM_CPPFLAGS += $(VMI_CFLAGS)
 

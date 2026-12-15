@@ -145,10 +145,36 @@ event_response_t system_service_handler_hook_cb(drakvuf_t drakvuf, drakvuf_trap_
     bool is32 = (pm != VMI_PM_IA32E);
 
     constexpr int EXCEPTION_CONTINUE_EXECUTION = 0;
-    info->regs->rip = saved_rip;
-    info->regs->rsp += (is32 ? 4 : 8);
-    info->regs->rax = EXCEPTION_CONTINUE_EXECUTION;
-    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    x86_registers_t regs = *info->regs;
+    regs.rip = saved_rip;
+    regs.rsp += (is32 ? 4 : 8);
+    regs.rax = EXCEPTION_CONTINUE_EXECUTION;
+    drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+/* Bring the target's page in: the target waits for the page fault, for a later call (busy now), or failed */
+static void request_target_page(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin,
+    const proc_data_t& proc_data, hook_target_entry_t& target)
+{
+    addr_t exec_func = target.target_addr;
+    auto pf = drakvuf_request_page_fault(drakvuf, info, exec_func, 0);
+    if (DRAKVUF_MUTATE_OK == pf)
+    {
+        target.state = HOOK_PAGEFAULT_RETRY;
+        plugin->increment_injection_in_progress_count(proc_data);
+    }
+    else if (DRAKVUF_MUTATE_BUSY == pf)
+    {
+        // Not now (the thread belongs to an injection, or this event already has a page fault): a later call
+        PRINT_DEBUG("[USERHOOK] Page fault for %llx not possible now, retry later\n", (unsigned long long)exec_func);
+    }
+    else
+    {
+        PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n",
+            (unsigned long long)info->regs->cr3, (unsigned long long)exec_func);
+        target.state = HOOK_FAILED;
+    }
 }
 
 event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_info* info, userhook* plugin, dll_t* dll_meta)
@@ -172,7 +198,7 @@ event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_inf
             continue;
         }
 
-        if (vmi_request_page_fault(vmi, info->vcpu, dll_meta->pf_current_addr, 0) == VMI_SUCCESS)
+        if (DRAKVUF_MUTATE_OK == drakvuf_request_page_fault(drakvuf, info, dll_meta->pf_current_addr, 0))
         {
             PRINT_DEBUG("[USERHOOK] Export info not accessible, page fault %llx\n", (unsigned long long)dll_meta->pf_current_addr);
             plugin->increment_injection_in_progress_count(proc_data);
@@ -196,18 +222,7 @@ event_response_t internal_perform_hooking_pf(drakvuf_t drakvuf, drakvuf_trap_inf
     {
         if (target.state != HOOK_FIRST_TRY) continue;
 
-        addr_t exec_func = target.target_addr;
-        if (vmi_request_page_fault(vmi, info->vcpu, exec_func, 0) == VMI_SUCCESS)
-        {
-            target.state = HOOK_PAGEFAULT_RETRY;
-            plugin->increment_injection_in_progress_count(proc_data);
-        }
-        else
-        {
-            PRINT_DEBUG("[USERHOOK] Failed to request page fault for DTB %llx, address %llx\n",
-                (unsigned long long)info->regs->cr3, (unsigned long long)exec_func);
-            target.state = HOOK_FAILED;
-        }
+        request_target_page(drakvuf, info, plugin, proc_data, target);
         return VMI_EVENT_RESPONSE_NONE;
     }
 

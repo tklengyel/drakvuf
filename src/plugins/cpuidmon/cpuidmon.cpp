@@ -138,18 +138,24 @@ event_response_t cpuid_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
     if ( s->stealth )
     {
+        x86_registers_t regs = *info->regs;
+        bool hide = false;
         if ( info->cpuid->leaf == 1 )
         {
-            info->regs->rcx &= ~0x80000000;
+            regs.rcx &= ~0x80000000;
+            hide = true;
         }
 
         if ( info->cpuid->leaf >= 0x40000000 && info->cpuid->leaf <= 0x40000004 )
         {
-            info->regs->rax = 0;
-            info->regs->rbx = 0;
-            info->regs->rcx = 0;
-            info->regs->rdx = 0;
+            regs.rax = 0;
+            regs.rbx = 0;
+            regs.rcx = 0;
+            regs.rdx = 0;
+            hide = true;
         }
+        if ( hide )
+            drakvuf_set_registers(drakvuf, info, &regs); // a refused change is reported by libdrakvuf
     }
 
     return 0;

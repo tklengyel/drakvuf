@@ -109,6 +109,8 @@
 #include <config.h>
 #endif
 
+#include <libdrakvuf/libdrakvuf-injector.h>
+
 #ifdef __clang_analyzer__
 #define vmi_free_unicode_str g_free
 #endif

@@ -183,7 +183,14 @@ struct linux_injector
 
     // int3 trap
     drakvuf_trap_t* bp;
+    // every int3 trap that is set: the injection removes them step by step, and one that is broken off leaves them
+    GSList* traps;
 
+    // The target thread is registered in drakvuf's injection table (drakvuf_insert_exclusive_injection) from the
+    // first injected step until inject() returns
+    bool injection_registered;
+    vmi_pid_t injection_reg_pid;
+    uint32_t injection_reg_tid;
     // the syscall entry trap that waits for the target thread is still set
     bool wait_trap_active;
 
@@ -202,6 +209,7 @@ struct linux_injector
 typedef struct linux_injector* linux_injector_t;
 
 void free_bp_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_t* trap);
+void free_bp_traps(drakvuf_t drakvuf, linux_injector_t injector);
 void injector_free_linux(linux_injector_t injector);
 bool save_rip_for_ret(drakvuf_t drakvuf, x86_registers_t* regs);
 addr_t find_vdso(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
