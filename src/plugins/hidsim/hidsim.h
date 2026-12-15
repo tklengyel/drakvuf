@@ -140,9 +140,9 @@ private:
     std::string template_path;
     std::string win32k_json_path;
 
-    bool is_monitor;
-    bool is_gui_support;
-    bool is_rand_clicks;
+    bool is_monitor = false;
+    bool is_gui_support = false;
+    bool is_rand_clicks = false;
 
     /* Worker threads */
     std::thread thread_inject;

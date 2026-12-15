@@ -371,7 +371,7 @@ static struct json_object* handle_btn_event(struct input_event* ie)
     }
     if (ie->code == BTN_RIGHT)
     {
-        return construct_mouse_button_event(middle, ie->value);
+        return construct_mouse_button_event(right, ie->value);
     }
 
     return NULL;
@@ -835,16 +835,26 @@ static int hid_cleanup(qmp_connection* qc, int fd, FILE* f)
 {
     int ret = 0;
 
-    if (qc)
-        if ((ret = qmp_close_conn(qc)) != 0)
-            fprintf(stderr, "[HIDSIM] [INJECTOR] Error closing QMP socket %s\n",
-                qc->sa.sun_path);
+    if (qc && qmp_close_conn(qc) != 0)
+    {
+        fprintf(stderr, "[HIDSIM] [INJECTOR] Error closing QMP socket %s\n",
+            qc->sa.sun_path);
+        ret = -1;
+    }
+    /* fclose() also closes the underlying descriptor, so close fd only if there is no stream */
     if (f)
-        if ((ret = fclose(f)) != 0)
+    {
+        if (fclose(f) != 0)
+        {
             fprintf(stderr, "[HIDSIM] [INJECTOR] Error closing stream\n");
-    if (fd >= 0)
-        if ((ret = close(fd)) != 0)
-            fprintf(stderr, "[HIDSIM] [INJECTOR] Error closing %d\n", fd);
+            ret = -1;
+        }
+    }
+    else if (fd >= 0 && close(fd) != 0)
+    {
+        fprintf(stderr, "[HIDSIM] [INJECTOR] Error closing %d\n", fd);
+        ret = -1;
+    }
 
     return ret;
 }
@@ -910,7 +920,8 @@ int hid_inject(const char* sock_path, const char* template_path, bool is_rand_cl
     if (sc != 0)
         fprintf(stderr, "[HIDSIM] [INJECTOR] Error performing HID injection\n");
 
-    hid_cleanup(&qc, fd, f);
+    if (hid_cleanup(&qc, fd, f) != 0)
+        sc = 1;
 
-    return 0;
+    return sc != 0 ? 1 : 0;
 }
