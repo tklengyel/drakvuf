@@ -108,6 +108,7 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <unistd.h>
+#include <exception>
 
 #include <libdrakvuf/libdrakvuf.h>
 #include <librepl/librepl.h>
@@ -137,7 +138,7 @@ static bool is_interrupted(drakvuf_t _drakvuf, void*)
     return drakvuf_is_interrupted(_drakvuf);
 }
 
-int main(int argc, char** argv)
+static int run(int argc, char** argv)
 {
     int return_code = 0;
     char c;
@@ -219,4 +220,22 @@ int main(int argc, char** argv)
 
     drakvuf_close(drakvuf, 0);
     return return_code;
+}
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return run(argc, argv);
+    }
+    catch (const std::exception& e)
+    {
+        fprintf(stderr, "Fatal error: %s\n", e.what());
+        return 1;
+    }
+    catch (int)
+    {
+        fprintf(stderr, "Fatal error: failed to set up the REPL trap\n");
+        return 1;
+    }
 }
