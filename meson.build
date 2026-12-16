@@ -33,7 +33,9 @@ check = dependency('check', required : false)
 
 # Set version string
 version = meson.project_version()
-if not get_option('release')
+if get_option('main-height') >= 0
+    version += '-' + get_option('main-height').to_string()
+elif not get_option('release')
     # Number of main commits up to the merge-base of HEAD with origin/main.
     # Skipped when it can't be known: shallow clone or no origin/main.
     git_dir = ['git', '-C', meson.current_source_dir()]
@@ -43,6 +45,8 @@ if not get_option('release')
         main_height = run_command(git_dir, 'rev-list', '--count', merge_base.stdout().strip(), check: true)
         version += '-' + main_height.stdout().strip()
     endif
+endif
+if not get_option('release')
     version += '-' + run_command('git', 'describe', '--always', check: true).stdout().strip()
 endif
 

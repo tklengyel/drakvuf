@@ -2,6 +2,8 @@ option('hardening', type : 'boolean', value : true)
 option('ipt', type : 'boolean', value : true)
 
 option('release', type : 'boolean', value : false)
+# Height of the main branch put in the version string; -1 detects it with git
+option('main-height', type : 'integer', min : -1, value : -1)
 option('xtf', type : 'boolean', value : 'false')
 option('repl', type : 'boolean', value : 'false')
 option('threadsafety', type : 'boolean', value : 'false')
