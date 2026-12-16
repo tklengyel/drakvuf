@@ -1597,32 +1597,30 @@ bool win_get_process_data( drakvuf_t drakvuf, addr_t base_addr, proc_data_priv_t
 {
     proc_data->base_addr = base_addr;
 
-    if ( base_addr )
-    {
-        if ( win_get_process_pid( drakvuf, base_addr, &proc_data->pid ) )
-        {
-            if ( win_get_process_ppid( drakvuf, base_addr, &proc_data->ppid ) )
-            {
-                if (drakvuf->get_userid)
-                    proc_data->userid = win_get_process_userid( drakvuf, base_addr );
-                else
-                    proc_data->userid = 0;
-                proc_data->name   = win_get_process_name( drakvuf, base_addr, true );
+    if (!base_addr)
+        return false;
 
-                if ( proc_data->name )
-                {
-                    ACCESS_CONTEXT(ctx,
-                        .translate_mechanism = VMI_TM_PROCESS_PID,
-                        .pid = 0,
-                    );
-                    proc_data->bitness = win_get_wow_peb(drakvuf, &ctx, base_addr) ? PROC_TYPE_32 : PROC_TYPE_64;
-                    return true;
-                }
-            }
-        }
-    }
+    if (!win_get_process_pid(drakvuf, base_addr, &proc_data->pid))
+        return false;
 
-    return false;
+    if (!win_get_process_ppid(drakvuf, base_addr, &proc_data->ppid))
+        return false;
+
+    if (drakvuf->get_userid)
+        proc_data->userid = win_get_process_userid(drakvuf, base_addr);
+    else
+        proc_data->userid = 0;
+
+    proc_data->name = win_get_process_name(drakvuf, base_addr, true);
+    if (!proc_data->name)
+        return false;
+
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_PID,
+        .pid = 0,
+    );
+    proc_data->bitness = win_get_wow_peb(drakvuf, &ctx, base_addr) ? PROC_TYPE_32 : PROC_TYPE_64;
+    return true;
 }
 
 static bool win_parse_mmvad(drakvuf_t drakvuf, addr_t node_addr, addr_t* left_child, addr_t* right_child, uint64_t* starting_vpn, uint64_t* ending_vpn, uint64_t* mmvad_core)
