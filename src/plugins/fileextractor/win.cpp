@@ -339,8 +339,12 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
                 remove_task(info, *task, "Failed to open backing file");
                 return VMI_EVENT_RESPONSE_NONE;
             }
-            fseek(fp, task->new_eof - 1, SEEK_SET);
-            fputc('\0', fp);
+            if (fseek(fp, task->new_eof - 1, SEEK_SET) != 0 || fputc('\0', fp) == EOF)
+            {
+                fclose(fp);
+                remove_task(info, *task, "Failed to extend backing file");
+                return VMI_EVENT_RESPONSE_NONE;
+            }
         }
         fclose(fp);
         save_file_metadata(info, 0, *task);
