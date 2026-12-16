@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Fetch main history for the version string
+        run: git fetch --unshallow --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main
       - name: Generate variables
         id: gen_vars
         run: |
@@ -31,7 +33,7 @@ jobs:
           echo xen_commit=${XEN_COMMIT} >> $GITHUB_OUTPUT
           CONTAINER=$(echo ${{ matrix.container }} | tr -d ":")
           echo "container=$CONTAINER" >> $GITHUB_OUTPUT
-          DRAKVUFVERSION=$(./scripts/version.sh --dev)
+          DRAKVUFVERSION=$(./scripts/version.sh)
           echo "DRAKVUF version: $DRAKVUFVERSION"
           echo "drakvufversion=$DRAKVUFVERSION" >> $GITHUB_OUTPUT
           XENVERSION=$(./xen/version.sh --full ./xen/xen/Makefile)

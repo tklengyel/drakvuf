@@ -31,11 +31,34 @@ deps = [glib, libvmi, jsonc]
 # Find optional dependencies
 check = dependency('check', required : false)
 
-# Set version string
-version = meson.project_version()
-if not get_option('release')
-    version += '-' + run_command('git', 'describe', '--always', check: true).stdout().strip()
+# Set version string: always <project version>-<main height>-<commit hash>, with "unknown" for what can't be found
+main_height = 'unknown'
+commit_hash = 'unknown'
+git = find_program('git', required : false)
+if git.found()
+    git_dir = [git, '-C', meson.current_source_dir()]
+    # Only a repository of this source tree, not one that a tarball was unpacked into
+    prefix = run_command(git_dir, 'rev-parse', '--show-prefix', check: false)
+    if prefix.returncode() == 0 and prefix.stdout().strip() == ''
+        head = run_command(git_dir, 'rev-parse', '--short', 'HEAD', check: false)
+        if head.returncode() == 0
+            commit_hash = head.stdout().strip()
+        endif
+        # Number of main commits up to the merge-base of HEAD with origin/main (not known in a shallow clone)
+        shallow = run_command(git_dir, 'rev-parse', '--is-shallow-repository', check: false)
+        merge_base = run_command(git_dir, 'merge-base', 'HEAD', 'origin/main', check: false)
+        if shallow.returncode() == 0 and shallow.stdout().strip() == 'false' and merge_base.returncode() == 0
+            count = run_command(git_dir, 'rev-list', '--count', merge_base.stdout().strip(), check: false)
+            if count.returncode() == 0
+                main_height = count.stdout().strip()
+            endif
+        endif
+    endif
 endif
+if get_option('main-height') >= 0
+    main_height = get_option('main-height').to_string()
+endif
+version = '-'.join([meson.project_version(), main_height, commit_hash])
 
 # Setup for generating config.h
 add_project_arguments('-DHAVE_CONFIG_H', language : ['c', 'cpp'])

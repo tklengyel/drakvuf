@@ -106,4 +106,5 @@ ACLOCAL_AMFLAGS = --install -I m4
 SUBDIRS = src
 EXTRA_DIST  = autogen.sh
 EXTRA_DIST += scripts/wrap-compiler-for-flag-check
+EXTRA_DIST += scripts/version.sh meson.build
 EXTRA_DIST += tools/*
