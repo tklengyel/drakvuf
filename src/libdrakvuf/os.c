@@ -764,6 +764,7 @@ bool drakvuf_get_process_ppid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t*
 
 bool drakvuf_get_process_data_priv(drakvuf_t drakvuf, addr_t process_base, proc_data_priv_t* proc_data)
 {
+    memset(proc_data, 0, sizeof(*proc_data));
     bool ret = false;
 
     if ( drakvuf->osi.get_process_data )
@@ -771,6 +772,12 @@ bool drakvuf_get_process_data_priv(drakvuf_t drakvuf, addr_t process_base, proc_
         drakvuf_lock_and_get_vmi(drakvuf);
         ret = drakvuf->osi.get_process_data( drakvuf, process_base, proc_data );
         drakvuf_release_vmi(drakvuf);
+    }
+
+    if (!ret)
+    {
+        g_free((gpointer)proc_data->name);
+        memset(proc_data, 0, sizeof(*proc_data));
     }
 
     return ret;

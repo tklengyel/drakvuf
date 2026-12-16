@@ -570,6 +570,8 @@ int64_t drakvuf_get_process_userid(drakvuf_t drakvuf,
 unicode_string_t* drakvuf_get_process_csdversion(drakvuf_t drakvuf,
     addr_t process_base) NOEXCEPT;
 
+/* On success, the caller owns proc_data->name and must release it with
+ * g_free(). On failure, *proc_data is zeroed. */
 bool drakvuf_get_process_data(drakvuf_t drakvuf,
     addr_t process_base,
     proc_data_t* proc_data) NOEXCEPT;

@@ -275,19 +275,17 @@ bool spraymon::stop_impl()
         vmi_pid_t pid;
         uint16_t gdi_max_count;
         uint16_t usr_max_count;
-        proc_data_t data{};
-
         PRINT_DEBUG("[SPRAYMON] Starting final analysis\n");
         drakvuf_enumerate_processes(drakvuf, process_visitor, &process_list);
         for (const auto& process : process_list)
         {
             gdi_max_count = 0;
             usr_max_count = 0;
+            proc_data_t data{};
 
             if (!drakvuf_get_process_data(drakvuf, process, &data))
             {
                 PRINT_DEBUG("[SPRAYMON] Failed to get process data.\n");
-                g_free(const_cast<char*>(data.name));
                 continue;
             }
 

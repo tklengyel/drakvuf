@@ -139,7 +139,7 @@ event_response_t ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* in
         return VMI_EVENT_RESPONSE_NONE;
     }
 
-    proc_data_t target_process_data;
+    proc_data_t target_process_data = {};
     if (!drakvuf_get_process_data(drakvuf, target_process_base, &target_process_data))
     {
         PRINT_DEBUG("[PTRACEMON] Probably process already died\n");
