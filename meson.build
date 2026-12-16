@@ -34,6 +34,15 @@ check = dependency('check', required : false)
 # Set version string
 version = meson.project_version()
 if not get_option('release')
+    # Number of main commits up to the merge-base of HEAD with origin/main.
+    # Skipped when it can't be known: shallow clone or no origin/main.
+    git_dir = ['git', '-C', meson.current_source_dir()]
+    shallow = run_command(git_dir, 'rev-parse', '--is-shallow-repository', check: false)
+    merge_base = run_command(git_dir, 'merge-base', 'HEAD', 'origin/main', check: false)
+    if shallow.returncode() == 0 and shallow.stdout().strip() == 'false' and merge_base.returncode() == 0
+        main_height = run_command(git_dir, 'rev-list', '--count', merge_base.stdout().strip(), check: true)
+        version += '-' + main_height.stdout().strip()
+    endif
     version += '-' + run_command('git', 'describe', '--always', check: true).stdout().strip()
 endif
 
