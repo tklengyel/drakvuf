@@ -24,7 +24,7 @@ jobs:
         with:
           submodules: recursive
       - name: Fetch main history for the version string
-        run: git fetch --unshallow --no-tags origin +refs/heads/main:refs/remotes/origin/main
+        run: git fetch --unshallow --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main
       - name: Generate variables
         id: gen_vars
         run: |
