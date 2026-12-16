@@ -218,12 +218,16 @@ static void process_visitor(drakvuf_t drakvuf, addr_t process, void* pass_ctx)
             plugin->srv_pid = pid;
             // Get services.exe module base address.
             addr_t module_list{ 0 };
-            drakvuf_get_module_list(drakvuf, process, &module_list);
-            ACCESS_CONTEXT(ctx,
-                .translate_mechanism = VMI_TM_PROCESS_PID,
-                .pid = pid
-            );
-            drakvuf_get_module_base_addr_ctx(drakvuf, module_list, &ctx, "services.exe", &plugin->srv_module_base);
+            if (drakvuf_get_module_list(drakvuf, process, &module_list))
+            {
+                ACCESS_CONTEXT(ctx,
+                    .translate_mechanism = VMI_TM_PROCESS_PID,
+                    .pid = pid
+                );
+                drakvuf_get_module_base_addr_ctx(drakvuf, module_list, &ctx, "services.exe", &plugin->srv_module_base);
+            }
+            else
+                PRINT_DEBUG("[DKOMMON] Failed to read services.exe module list\n");
             PRINT_DEBUG("[DKOMMON] Found services.exe: 0x%lx\n", plugin->srv_module_base);
         }
         g_free(name);
@@ -479,8 +483,11 @@ std::set<addr_t> dkommon::enumerate_services(vmi_instance_t vmi)
         return {};
     while (true)
     {
-        out.insert(srv_record);
-        vmi_read_addr_va(vmi, srv_record + next_off, srv_pid, &srv_record);
+        // A guest can hand us a circular list: stop at the first record seen twice
+        if (!out.insert(srv_record).second)
+            break;
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, srv_record + next_off, srv_pid, &srv_record))
+            break;
         if (!srv_record)
             break;
     }
