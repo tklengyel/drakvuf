@@ -186,7 +186,28 @@ struct DataPrinter
     template <class Tv = T>
     static bool print(std::ostream& os, const fmt::Qstr<Tv>& data, char)
     {
-        os << '"' << data.value << '"';
+        char const* const hexdig = "0123456789ABCDEF";
+        os << '"';
+        for (unsigned char c : data.value)
+            switch (c)
+            {
+                case '"':
+                    os << "\"\"";
+                    break;
+                case '\r':
+                    os << "\\r";
+                    break;
+                case '\n':
+                    os << "\\n";
+                    break;
+                default:
+                    if (c < ' ')
+                        os << "\\x" << hexdig[c >> 4] << hexdig[c & 0xF];
+                    else
+                        os << c;
+                    break;
+            }
+        os << '"';
         return true;
     }
 
