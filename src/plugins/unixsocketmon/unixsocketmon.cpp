@@ -285,7 +285,7 @@ unixsocketmon::unixsocketmon(drakvuf_t drakvuf, const unixsocketmon_config* conf
 
     if (!drakvuf_get_kernel_struct_member_rva(drakvuf, "iovec", "iov_len", &iovec_iov_len))
     {
-        PRINT_DEBUG("[UNIXSOCKETMON] Failed to get iov_base\n");
+        PRINT_DEBUG("[UNIXSOCKETMON] Failed to get iov_len\n");
         return;
     }
 

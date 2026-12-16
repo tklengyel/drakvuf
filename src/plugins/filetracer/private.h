@@ -184,8 +184,8 @@ struct win_data : PluginResult
     uint64_t desired_access;
     addr_t io_status_block;
 
-    addr_t file_information;
-    uint32_t file_information_class;
+    addr_t file_information = 0;
+    uint32_t file_information_class = 0;
 };
 
 struct linux_data : PluginResult

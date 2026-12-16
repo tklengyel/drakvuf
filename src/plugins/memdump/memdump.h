@@ -136,10 +136,10 @@ public:
     // for memdump.cpp
     const char* memdump_dir;
     addr_t dll_base_rva;
-    addr_t dll_base_wow_rva;
+    addr_t dll_base_wow_rva = 0;
     size_t kthread_process_rva;
-    size_t wow64context_eip_rva;
-    size_t wow64context_eax_rva;
+    size_t wow64context_eip_rva = 0;
+    size_t wow64context_eax_rva = 0;
 
     wanted_hooks_t wanted_hooks_32;
     wanted_hooks_t wanted_hooks_64;

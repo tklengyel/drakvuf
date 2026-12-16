@@ -155,7 +155,7 @@ public:
 
     // WQL hook
     wanted_hooks_t wanted_hooks;
-    size_t* m_offsets;
+    size_t* m_offsets = nullptr;
 
     hidevm(drakvuf_t drakvuf, const hidevm_config* config, output_format_t output);
     ~hidevm() = default;
