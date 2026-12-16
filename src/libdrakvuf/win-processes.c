@@ -1573,6 +1573,26 @@ bool win_get_process_ppid( drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* pp
     return false;
 }
 
+char* win_get_process_commandline_by_pid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t pid)
+{
+    addr_t peb = 0;
+    if (VMI_SUCCESS != vmi_read_addr_va(drakvuf->vmi, process_base + drakvuf->offsets[EPROCESS_PEB], 0, &peb) || peb == 0)
+        return NULL;
+
+    addr_t proc_params = 0;
+    if (VMI_SUCCESS != vmi_read_addr_va(drakvuf->vmi, peb + drakvuf->offsets[PEB_PROCESSPARAMETERS], pid, &proc_params))
+        return NULL;
+
+    addr_t cmdline_va = proc_params + drakvuf->offsets[RTL_USER_PROCESS_PARAMETERS_COMMANDLINE];
+    unicode_string_t* cmdline_us = drakvuf_read_unicode_va(drakvuf, cmdline_va, pid);
+    if (!cmdline_us)
+        return NULL;
+
+    char* cmdline = (char*)cmdline_us->contents;
+    g_free((gpointer)cmdline_us);
+    return cmdline;
+}
+
 bool win_get_process_data( drakvuf_t drakvuf, addr_t base_addr, proc_data_priv_t* proc_data )
 {
     proc_data->base_addr = base_addr;

@@ -281,6 +281,20 @@ char* drakvuf_get_process_commandline(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     return ret;
 }
 
+char* drakvuf_get_process_commandline_by_pid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t pid)
+{
+    char* ret = NULL;
+
+    if ( drakvuf->osi.get_process_commandline_by_pid )
+    {
+        drakvuf_lock_and_get_vmi(drakvuf);
+        ret = drakvuf->osi.get_process_commandline_by_pid(drakvuf, process_base, pid);
+        drakvuf_release_vmi(drakvuf);
+    }
+
+    return ret;
+}
+
 bool drakvuf_get_process_pid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* pid)
 {
     bool ret = false;

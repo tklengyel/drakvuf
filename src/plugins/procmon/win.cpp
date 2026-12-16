@@ -759,8 +759,10 @@ static void process_visitor(drakvuf_t drakvuf, addr_t process, void* visitor_ctx
 
     gint64 t = g_get_real_time();
 
-    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data);
+    char* cmdline = drakvuf_get_process_commandline_by_pid(drakvuf, process, data.pid);
+    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data, cmdline);
 
+    g_free(cmdline);
     g_free(const_cast<char*>(data.name));
 }
 

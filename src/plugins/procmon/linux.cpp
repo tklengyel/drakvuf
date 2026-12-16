@@ -140,7 +140,7 @@ void process_visitor(drakvuf_t drakvuf, addr_t process, void* visitor_ctx)
 
     gint64 t = g_get_real_time();
 
-    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data);
+    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data, nullptr);
 
     g_free(const_cast<char*>(data.name));
 }

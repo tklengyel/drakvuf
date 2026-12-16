@@ -518,6 +518,11 @@ char* drakvuf_get_process_commandline(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     addr_t process_base) NOEXCEPT;
 
+/* Caller must free the returned string */
+char* drakvuf_get_process_commandline_by_pid(drakvuf_t drakvuf,
+    addr_t process_base,
+    vmi_pid_t pid) NOEXCEPT;
+
 bool drakvuf_get_process_pid(drakvuf_t drakvuf,
     addr_t process_base,
     vmi_pid_t* pid) NOEXCEPT;
