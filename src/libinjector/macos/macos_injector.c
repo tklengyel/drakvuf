@@ -186,6 +186,9 @@ typedef enum
     MACOS_WAKE_CALLING,     /* a thread is in thread_abort_safely() on our behalf */
 } macos_wake_state_t;
 
+/* At the end, how long a thread still in the call made to wake the target up is waited for */
+#define MACOS_WAKE_WAIT_SECONDS 5
+
 /* How many threads are tried before giving up, when their stacks cannot be written */
 #define MACOS_MAX_ATTEMPTS 32
 
@@ -247,6 +250,7 @@ typedef struct macos_injector
 
     macos_wake_state_t wake_state;
     gint64 wake_deadline;           /* monotonic time after which the target is taken for idle */
+    gint64 wake_wait_limit;         /* at the end: how long the borrowed thread is waited for */
     int wakeups;
     addr_t wake_function;           /* thread_abort_safely() */
     addr_t receive_continuation[2]; /* where a thread that waits for a message resumes, by either Mach trap */
@@ -1008,11 +1012,15 @@ static bool is_interrupted(drakvuf_t drakvuf, void* data __attribute__((unused))
     return drakvuf_is_interrupted(drakvuf);
 }
 
-/* Keeps the loop going until the thread borrowed for the wake-up is back */
+/*
+ * Keeps the loop going until the thread borrowed for the wake-up is back, for MACOS_WAKE_WAIT_SECONDS at most:
+ * drakvuf_loop stops only on this answer, so a thread that never comes back must not keep it going for good
+ */
 static bool wake_pending(drakvuf_t drakvuf, void* data)
 {
-    (void)drakvuf;
-    return ((macos_injector_t*)data)->wake_state != MACOS_WAKE_CALLING;
+    macos_injector_t* injector = data;
+    return injector->wake_state != MACOS_WAKE_CALLING || g_get_monotonic_time() > injector->wake_wait_limit ||
+        drakvuf_is_interrupted(drakvuf);
 }
 
 static void print_macos_injection_info(macos_injector_t* injector)
@@ -1198,9 +1206,11 @@ injector_status_t injector_start_app_on_macos(
     /* A thread still in the call made for us must get its registers back before the trap goes */
     if ( injector->wake_state == MACOS_WAKE_CALLING )
     {
-        gint64 limit = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-        while ( injector->wake_state == MACOS_WAKE_CALLING && g_get_monotonic_time() < limit )
-            drakvuf_loop(drakvuf, wake_pending, injector);
+        injector->wake_wait_limit = g_get_monotonic_time() + MACOS_WAKE_WAIT_SECONDS * G_USEC_PER_SEC;
+        drakvuf_loop(drakvuf, wake_pending, injector);
+        if ( injector->wake_state == MACOS_WAKE_CALLING )
+            fprintf(stderr, "[INJECTOR] PID %d TID %u did not come back from the call made to wake the target up\n",
+                injector->wake_pid, injector->wake_tid);
     }
 
     /* An injection that was broken off still owns the threads it was changing */
