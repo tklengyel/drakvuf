@@ -109,6 +109,7 @@
 #include <sstream>
 #include <string>
 #include <algorithm>
+#include <new>
 #include <vector>
 #include <iterator>
 
@@ -338,8 +339,12 @@ event_response_t win_fileextractor::setinformation_cb(drakvuf_t,
                 remove_task(info, *task, "Failed to open backing file");
                 return VMI_EVENT_RESPONSE_NONE;
             }
-            fseek(fp, task->new_eof - 1, SEEK_SET);
-            fputc('\0', fp);
+            if (fseek(fp, task->new_eof - 1, SEEK_SET) != 0 || fputc('\0', fp) == EOF)
+            {
+                fclose(fp);
+                remove_task(info, *task, "Failed to extend backing file");
+                return VMI_EVENT_RESPONSE_NONE;
+            }
         }
         fclose(fp);
         save_file_metadata(info, 0, *task);
@@ -1483,13 +1488,26 @@ void win_fileextractor::calc_checksum(task_t& task)
     }
 
     unsigned char list[4096];
-    size_t numread;
     GChecksum* checksum = g_checksum_new(G_CHECKSUM_SHA256);
+    if (!checksum)
+    {
+        fclose(fp);
+        return;
+    }
 
-    while ((numread = fread(list, sizeof(list[0]), sizeof(list), fp)) > 0)
+    // Hash exactly the `size` bytes measured above, so that the reported size and the hash cover the same bytes
+    uint64_t remaining = size;
+    while (remaining > 0)
+    {
+        size_t numread = fread(list, sizeof(list[0]), std::min<uint64_t>(sizeof(list), remaining), fp);
+        if (numread == 0)
+            break;
         g_checksum_update(checksum, list, numread);
+        remaining -= numread;
+    }
 
-    if (ferror(fp))
+    // Read error, or the file is shorter than it was a moment ago: no hash rather than a wrong one
+    if (remaining != 0 || ferror(fp))
     {
         g_checksum_free(checksum);
         fclose(fp);
@@ -1603,7 +1621,12 @@ void win_fileextractor::update_file_metadata(drakvuf_trap_info_t* info,
     uint64_t size = end_pos;
 
     // NULL-terminate buffer to avoid "heap-buffer-overflow"
-    auto buf = std::make_unique<char[]>(size+1);
+    std::unique_ptr<char[]> buf(new (std::nothrow) char[size+1]());
+    if (!buf)
+    {
+        fclose(fp);
+        return;
+    }
     if (size != fread(buf.get(), sizeof(char), size, fp))
     {
         fclose(fp);
@@ -1626,8 +1649,9 @@ void win_fileextractor::update_file_metadata(drakvuf_trap_info_t* info,
         json_object_new_string(task.file_sha256.data()));
 
 
-    fseek(fp, 0, SEEK_SET);
-    fprintf(fp, "%s\n", json_object_get_string(jobj));
+    // Rewrite from the start; if the seek fails, leave the file as it is rather than appending a second object
+    if (fseek(fp, 0, SEEK_SET) == 0)
+        fprintf(fp, "%s\n", json_object_get_string(jobj));
     fclose(fp);
 
     json_object_put(jobj);
