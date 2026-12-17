@@ -411,22 +411,33 @@ static bool write_runs(vmi_instance_t vmi, addr_t dtb, const std::vector<macos_m
     return true;
 }
 
-/* The process as a Mach-O core file; false when nothing could be written */
-static bool write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_memory_run> runs,
+/* The process as a Mach-O core file: nullptr when it is written, otherwise what went wrong */
+static const char* write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_memory_run> runs,
     const std::string& path, dump_compression_t compression, uint64_t* dump_size)
 {
     keep_within_bounds(runs);
 
-    auto writer = procdump2_ns::ProcdumpWriterFactory::build(path, compression);
+    std::unique_ptr<procdump2_ns::ProcdumpWriter> writer;
+    try
+    {
+        writer = procdump2_ns::ProcdumpWriterFactory::build(path, compression);
+    }
+    catch (int)
+    {
+        // The writers throw when the file cannot be created, e.g. the dump directory does not exist
+        fprintf(stderr, "[PROCDUMP] Failed to create %s\n", path.c_str());
+        return "Failed to create the dump file";
+    }
+
     if (runs.empty() || !writer)
-        return false;
+        return "Failed to read process memory";
 
     std::vector<uint8_t> head = core_head(runs);
     bool ok = writer->append(head.data(), head.size()) && write_runs(vmi, dtb, runs, *writer);
 
     ok = writer->finish() && ok;
     *dump_size = writer->data_size();
-    return ok;
+    return ok ? nullptr : "Failed to read process memory";
 }
 
 static void write_metadata(const std::filesystem::path& path, const proc_data_t& data, uint64_t dump_size,
@@ -481,22 +492,22 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     uint64_t idx = procdumps_count++;
     std::string data_file_name = "procdump."s + std::to_string(idx);
     uint64_t dump_size = 0;
-    bool ok = false;
+    const char* failure = "Failed to read process memory";
 
     if (drakvuf_get_process_dtb(drakvuf, process_base, &dtb))
     {
         auto vmi = vmi_lock_guard(drakvuf);
-        ok = write_core(vmi, dtb, this->memory_runs(vmi, process_base, dtb), (procdump_dir / data_file_name).string(),
+        failure = write_core(vmi, dtb, this->memory_runs(vmi, process_base, dtb), (procdump_dir / data_file_name).string(),
                 dump_compression, &dump_size);
     }
 
-    if (ok)
+    if (!failure)
     {
         write_metadata(procdump_dir / (data_file_name + ".metadata"s), data, dump_size, dump_compression, data_file_name, idx);
         this->finished.insert(data.pid);
     }
 
-    this->print_result(process_base, data, on_exit, idx, dump_size, ok ? "Success" : "Failed to read process memory");
+    this->print_result(process_base, data, on_exit, idx, dump_size, failure ? failure : "Success");
     g_free(const_cast<char*>(data.name));
 }
 
