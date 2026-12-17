@@ -202,6 +202,22 @@ typedef enum
     MACOS_INJECT_FILE_CLOSED,   /* close() issued */
 } macos_injector_step_t;
 
+/* The threads the injection changes: the target's, the child's, and the one borrowed to wake the target up */
+typedef enum
+{
+    MACOS_THREAD_TARGET,
+    MACOS_THREAD_CHILD,
+    MACOS_THREAD_WAKE,
+    MACOS_THREADS,
+} macos_thread_t;
+
+typedef struct
+{
+    vmi_pid_t pid;
+    uint32_t tid;
+    bool owned;
+} macos_owned_thread_t;
+
 typedef struct macos_injector
 {
     drakvuf_t drakvuf;
@@ -250,8 +266,79 @@ typedef struct macos_injector
     bool exec_issued;
     int error;                      /* errno of the system call that failed */
 
+    /* Each thread is the injection's own from its first change until it is handed back (see own_thread) */
+    macos_owned_thread_t threads[MACOS_THREADS];
+
     injector_status_t rc;
 } macos_injector_t;
+
+/*
+ * The injection changes a thread only once it owns it (an exclusive injection): plugins keep observing the thread
+ * but cannot change it meanwhile. false: another injection, or another callback of this event, changes the thread
+ * now; nothing has been changed in it, the caller tries again later.
+ */
+static bool own_thread(macos_injector_t* injector, drakvuf_trap_info_t* info, macos_thread_t which)
+{
+    macos_owned_thread_t* thread = &injector->threads[which];
+
+    if ( thread->owned && thread->pid == info->proc_data.pid && thread->tid == info->proc_data.tid )
+        return true;
+    if ( thread->owned )
+        return false;
+
+    if ( !drakvuf_insert_exclusive_injection(injector->drakvuf, info, injector) )
+    {
+        PRINT_DEBUG("[INJECTOR] PID %d TID %u is busy with another change, waiting for a later hit\n",
+            info->proc_data.pid, info->proc_data.tid);
+        return false;
+    }
+
+    thread->pid = info->proc_data.pid;
+    thread->tid = info->proc_data.tid;
+    thread->owned = true;
+    return true;
+}
+
+static void hand_back_thread(macos_injector_t* injector, macos_thread_t which)
+{
+    macos_owned_thread_t* thread = &injector->threads[which];
+
+    if ( !thread->owned )
+        return;
+
+    drakvuf_trap_info_t info = { 0 };
+    info.proc_data.pid = thread->pid;
+    info.proc_data.tid = thread->tid;
+    drakvuf_remove_exclusive_injection(injector->drakvuf, &info, injector);
+    thread->owned = false;
+}
+
+/*
+ * A step changes info->regs and answers VMI_EVENT_RESPONSE_SET_REGISTERS: the registers are set when the event
+ * returns. The thread is owned, so no other callback of the event can have changed it first. Then the threads whose
+ * part is over are handed back: the target once its registers are restored, or when it was let go untouched to wait
+ * for another system call; the child once it has become the program or exits; the borrowed thread once it is back.
+ */
+static void end_step(macos_injector_t* injector, drakvuf_trap_info_t* info, event_response_t response)
+{
+    if ( (response & VMI_EVENT_RESPONSE_SET_REGISTERS) &&
+        DRAKVUF_MUTATE_OK != drakvuf_set_registers(injector->drakvuf, info, info->regs) )
+    {
+        fprintf(stderr, "[INJECTOR] Failed to change the registers of PID %d TID %u\n",
+            info->proc_data.pid, info->proc_data.tid);
+        injector->rc = INJECTOR_FAILED;
+        injector->parent_restored = true;
+        injector->child_done = true;
+        drakvuf_interrupt(injector->drakvuf, SIGDRAKVUFERROR);
+    }
+
+    if ( injector->parent_restored || injector->step == MACOS_INJECT_WAIT_THREAD )
+        hand_back_thread(injector, MACOS_THREAD_TARGET);
+    if ( injector->child_done )
+        hand_back_thread(injector, MACOS_THREAD_CHILD);
+    if ( injector->wake_state != MACOS_WAKE_CALLING )
+        hand_back_thread(injector, MACOS_THREAD_WAKE);
+}
 
 static void remove_trap(macos_injector_t* injector, drakvuf_trap_t** trap)
 {
@@ -378,6 +465,8 @@ static bool write_program_strings(macos_injector_t* injector, drakvuf_trap_info_
 static event_response_t issue_syscall(macos_injector_t* injector, drakvuf_trap_info_t* info, uint64_t number,
     uint64_t arg1, uint64_t arg2, uint64_t arg3)
 {
+    /* The steps change info->regs themselves: the other callbacks of the event see the registers of the event */
+    drakvuf_keep_event_registers(injector->drakvuf, info);
     info->regs->rax = number;
     info->regs->rdi = arg1;
     info->regs->rsi = arg2;
@@ -402,6 +491,7 @@ static event_response_t exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
         injector->child_pid = info->proc_data.pid;
         injector->rc = INJECTOR_SUCCEEDED;
         injector->child_done = true;
+        hand_back_thread(injector, MACOS_THREAD_CHILD);
         finish_if_done(injector);
     }
 
@@ -443,6 +533,7 @@ static event_response_t exec_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 /* The thread goes back to what it was doing, and the work is over. */
 static event_response_t restore_target(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
+    drakvuf_keep_event_registers(injector->drakvuf, info);
     copy_gprs(info->regs, &injector->saved_regs);
     injector->parent_restored = true;
     injector->child_done = true;
@@ -594,10 +685,8 @@ static event_response_t file_cb(macos_injector_t* injector, drakvuf_trap_info_t*
     }
 }
 
-static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static event_response_t user_step(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
-    macos_injector_t* injector = info->trap->data;
-
     /* The breakpoint is on a page of code every process shares: only two threads matter */
     if ( (info->regs->cs_sel & 3) != 3 || info->regs->rip != info->trap->breakpoint.addr )
         return VMI_EVENT_RESPONSE_NONE;
@@ -609,8 +698,9 @@ static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         if ( !is_target )
             return VMI_EVENT_RESPONSE_NONE;
 
-        injector->no_room = false;
-        event_response_t response = file_cb(injector, info);
+        /* Taken for good from the first step on; when it cannot be taken it is let go as with no room */
+        injector->no_room = !own_thread(injector, info, MACOS_THREAD_TARGET);
+        event_response_t response = injector->no_room ? VMI_EVENT_RESPONSE_NONE : file_cb(injector, info);
         if ( !injector->no_room )
             return response;
 
@@ -635,7 +725,8 @@ static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
             memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
 
-            if ( !write_program_strings(injector, info) )
+            /* Another change in progress in this thread is handled like no room on its stack */
+            if ( !own_thread(injector, info, MACOS_THREAD_TARGET) || !write_program_strings(injector, info) )
             {
                 /*
                  * The stack below this thread's frame is not in memory yet. Nothing was changed:
@@ -675,6 +766,7 @@ static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
                     injector->child_pid = (vmi_pid_t)info->regs->rax;
 
                 PRINT_DEBUG("[INJECTOR] PID %d: fork() returned %d, registers restored\n", info->proc_data.pid, (int)info->regs->rax);
+                drakvuf_keep_event_registers(injector->drakvuf, info);
                 copy_gprs(info->regs, &injector->saved_regs);
                 injector->parent_restored = true;
                 finish_if_done(injector);
@@ -689,6 +781,13 @@ static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
             if ( !injector->exec_issued )
             {
+                /*
+                 * Refused only when another callback of this very event changed the new thread: it is tried again
+                 * at the child's next hit of this breakpoint, and until then the child runs the target's code.
+                 */
+                if ( !own_thread(injector, info, MACOS_THREAD_CHILD) )
+                    return VMI_EVENT_RESPONSE_NONE;
+
                 PRINT_DEBUG("[INJECTOR] PID %d: execve(%s)\n", info->proc_data.pid, injector->file);
                 injector->child_pid = info->proc_data.pid;
                 injector->exec_issued = true;
@@ -708,6 +807,15 @@ static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         default:
             return VMI_EVENT_RESPONSE_NONE;
     }
+}
+
+static event_response_t user_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    macos_injector_t* injector = info->trap->data;
+
+    (void)drakvuf;
+    end_step(injector, info, user_step(injector, info));
+    return VMI_EVENT_RESPONSE_NONE;
 }
 
 /*
@@ -751,10 +859,8 @@ static addr_t target_waiting_thread(macos_injector_t* injector, drakvuf_trap_inf
     return 0;
 }
 
-static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static event_response_t wake_step(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
-    macos_injector_t* injector = info->trap->data;
-
     if ( injector->wake_state == MACOS_WAKE_WANTED )
     {
         /*
@@ -763,6 +869,10 @@ static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
          * if the handler had done so first thing: the return address pushed is the handler itself.
          */
         if ( info->proc_data.pid <= 0 || info->proc_data.pid == injector->target_pid || (info->regs->cs_sel & 3) )
+            return VMI_EVENT_RESPONSE_NONE;
+
+        /* A thread another change is in progress in is left alone: the next one will do */
+        if ( !own_thread(injector, info, MACOS_THREAD_WAKE) )
             return VMI_EVENT_RESPONSE_NONE;
 
         addr_t thread = target_waiting_thread(injector, info);
@@ -785,6 +895,7 @@ static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         injector->wake_tid = info->proc_data.tid;
         injector->wake_state = MACOS_WAKE_CALLING;
 
+        drakvuf_keep_event_registers(injector->drakvuf, info);
         info->regs->rsp = stack;
         info->regs->rdi = thread;
         info->regs->rip = injector->wake_function;
@@ -796,6 +907,7 @@ static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     {
         /* Back from the call: the thread enters the handler as it was about to */
         PRINT_DEBUG("[INJECTOR] thread_abort_safely() returned %d\n", (int)info->regs->rax);
+        drakvuf_keep_event_registers(injector->drakvuf, info);
         copy_gprs(info->regs, &injector->wake_regs);
         injector->wake_state = MACOS_WAKE_IDLE;
         injector->wakeups++;
@@ -807,6 +919,15 @@ static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         return VMI_EVENT_RESPONSE_SET_REGISTERS;
     }
 
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    (void)drakvuf;
+    /* Read before the step, which may remove this trap */
+    macos_injector_t* injector = info->trap->data;
+    end_step(injector, info, wake_step(injector, info));
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -1081,6 +1202,10 @@ injector_status_t injector_start_app_on_macos(
         while ( injector->wake_state == MACOS_WAKE_CALLING && g_get_monotonic_time() < limit )
             drakvuf_loop(drakvuf, wake_pending, injector);
     }
+
+    /* An injection that was broken off still owns the threads it was changing */
+    for (int i = 0; i < MACOS_THREADS; i++)
+        hand_back_thread(injector, (macos_thread_t)i);
 
     remove_trap(injector, &injector->syscall_entry_trap);
     remove_trap(injector, &injector->user_trap);
