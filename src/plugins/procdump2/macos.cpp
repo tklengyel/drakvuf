@@ -342,6 +342,117 @@ void macos_procdump::print_result(addr_t process_base, const proc_data_t& data, 
     );
 }
 
+/* Keep the dump within bounds: the last runs are dropped */
+static void keep_within_bounds(std::vector<macos_memory_run>& runs)
+{
+    uint64_t total = 0;
+    size_t kept = 0;
+    while (kept < runs.size() && total + runs[kept].size <= MACOS_MAX_DUMP_SIZE)
+        total += runs[kept++].size;
+    runs.resize(kept);
+}
+
+/* Header and load commands, padded to a page so that every segment is page-aligned in the file */
+static std::vector<uint8_t> core_head(const std::vector<macos_memory_run>& runs)
+{
+    uint64_t commands_size = runs.size() * sizeof(macho_segment_command_64);
+    uint64_t data_offset = (sizeof(macho_header_64) + commands_size + SIZE_4KB - 1) & ~(SIZE_4KB - 1);
+    std::vector<uint8_t> head(data_offset, 0);
+
+    macho_header_64 header = {};
+    header.magic = MACHO_MH_MAGIC_64;
+    header.cputype = MACHO_CPU_TYPE_X86_64;
+    header.cpusubtype = MACHO_CPU_SUBTYPE_ALL;
+    header.filetype = MACHO_MH_CORE;
+    header.ncmds = runs.size();
+    header.sizeofcmds = commands_size;
+    memcpy(head.data(), &header, sizeof(header));
+
+    uint64_t file_offset = data_offset;
+    for (size_t i = 0; i < runs.size(); i++)
+    {
+        macho_segment_command_64 segment = {};
+        segment.cmd = MACHO_LC_SEGMENT_64;
+        segment.cmdsize = sizeof(segment);
+        segment.vmaddr = runs[i].start;
+        segment.vmsize = runs[i].size;
+        segment.fileoff = file_offset;
+        segment.filesize = runs[i].size;
+        segment.maxprot = runs[i].protection;
+        segment.initprot = runs[i].protection;
+        memcpy(head.data() + sizeof(header) + i * sizeof(segment), &segment, sizeof(segment));
+        file_offset += runs[i].size;
+    }
+
+    return head;
+}
+
+/* The pages of every run, in order; a page that went away since the runs were listed is written as zeroes */
+static bool write_runs(vmi_instance_t vmi, addr_t dtb, const std::vector<macos_memory_run>& runs, procdump2_ns::ProcdumpWriter& writer)
+{
+    uint8_t page[SIZE_4KB];
+
+    for (const auto& run : runs)
+    {
+        for (uint64_t offset = 0; offset < run.size; offset += SIZE_4KB)
+        {
+            ACCESS_CONTEXT(ctx,
+                .translate_mechanism = VMI_TM_PROCESS_DTB,
+                .dtb = dtb,
+                .addr = run.start + offset
+            );
+
+            if (VMI_FAILURE == vmi_read(vmi, &ctx, SIZE_4KB, page, nullptr))
+                memset(page, 0, SIZE_4KB);
+            if (!writer.append(page, SIZE_4KB))
+                return false;
+        }
+    }
+    return true;
+}
+
+/* The process as a Mach-O core file; false when nothing could be written */
+static bool write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_memory_run> runs,
+    const std::string& path, dump_compression_t compression, uint64_t* dump_size)
+{
+    keep_within_bounds(runs);
+
+    auto writer = procdump2_ns::ProcdumpWriterFactory::build(path, compression);
+    if (runs.empty() || !writer)
+        return false;
+
+    std::vector<uint8_t> head = core_head(runs);
+    bool ok = writer->append(head.data(), head.size()) && write_runs(vmi, dtb, runs, *writer);
+
+    ok = writer->finish() && ok;
+    *dump_size = writer->data_size();
+    return ok;
+}
+
+static void write_metadata(const std::filesystem::path& path, const proc_data_t& data, uint64_t dump_size,
+    dump_compression_t compression, const std::string& data_file_name, uint64_t idx)
+{
+    umask(S_IWGRP | S_IWOTH);
+    FILE* fp = fopen(path.c_str(), "w");
+    if (!fp)
+        return;
+
+    json_object* jobj = json_object_new_object();
+    json_object_object_add(jobj, "DumpSize", json_object_new_string_fmt("0x%" PRIx64, dump_size));
+    json_object_object_add(jobj, "PID", json_object_new_int(data.pid));
+    json_object_object_add(jobj, "PPID", json_object_new_int(data.ppid));
+    json_object_object_add(jobj, "ProcessName", json_object_new_string(data.name ? data.name : ""));
+    json_object_object_add(jobj, "TargetPID", json_object_new_int(data.pid));
+    json_object_object_add(jobj, "TargetName", json_object_new_string(data.name ? data.name : ""));
+    json_object_object_add(jobj, "Compression", json_object_new_string(dump_compression_name(compression)));
+    json_object_object_add(jobj, "Status", json_object_new_string("Success"));
+    json_object_object_add(jobj, "DataFileName", json_object_new_string(data_file_name.data()));
+    json_object_object_add(jobj, "SequenceNumber", json_object_new_int(idx));
+    fprintf(fp, "%s\n", json_object_get_string(jobj));
+    fclose(fp);
+    json_object_put(jobj);
+}
+
 void macos_procdump::dump_process(addr_t process_base, bool on_exit)
 {
     proc_data_t data = {};
@@ -375,95 +486,13 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     if (drakvuf_get_process_dtb(drakvuf, process_base, &dtb))
     {
         auto vmi = vmi_lock_guard(drakvuf);
-        auto runs = this->memory_runs(vmi, process_base, dtb);
-
-        // Keep the dump within bounds: the last runs are dropped
-        uint64_t total = 0;
-        size_t kept = 0;
-        while (kept < runs.size() && total + runs[kept].size <= MACOS_MAX_DUMP_SIZE)
-            total += runs[kept++].size;
-        runs.resize(kept);
-
-        auto writer = procdump2_ns::ProcdumpWriterFactory::build((procdump_dir / data_file_name).string(), dump_compression);
-
-        if (!runs.empty() && writer)
-        {
-            // Header and load commands, padded to a page so that every segment is page-aligned in the file
-            uint64_t commands_size = runs.size() * sizeof(macho_segment_command_64);
-            uint64_t data_offset = (sizeof(macho_header_64) + commands_size + SIZE_4KB - 1) & ~(SIZE_4KB - 1);
-            std::vector<uint8_t> head(data_offset, 0);
-
-            macho_header_64 header = {};
-            header.magic = MACHO_MH_MAGIC_64;
-            header.cputype = MACHO_CPU_TYPE_X86_64;
-            header.cpusubtype = MACHO_CPU_SUBTYPE_ALL;
-            header.filetype = MACHO_MH_CORE;
-            header.ncmds = runs.size();
-            header.sizeofcmds = commands_size;
-            memcpy(head.data(), &header, sizeof(header));
-
-            uint64_t file_offset = data_offset;
-            for (size_t i = 0; i < runs.size(); i++)
-            {
-                macho_segment_command_64 segment = {};
-                segment.cmd = MACHO_LC_SEGMENT_64;
-                segment.cmdsize = sizeof(segment);
-                segment.vmaddr = runs[i].start;
-                segment.vmsize = runs[i].size;
-                segment.fileoff = file_offset;
-                segment.filesize = runs[i].size;
-                segment.maxprot = runs[i].protection;
-                segment.initprot = runs[i].protection;
-                memcpy(head.data() + sizeof(header) + i * sizeof(segment), &segment, sizeof(segment));
-                file_offset += runs[i].size;
-            }
-
-            ok = writer->append(head.data(), head.size());
-
-            uint8_t page[SIZE_4KB];
-            for (size_t i = 0; ok && i < runs.size(); i++)
-            {
-                for (uint64_t offset = 0; ok && offset < runs[i].size; offset += SIZE_4KB)
-                {
-                    ACCESS_CONTEXT(ctx,
-                        .translate_mechanism = VMI_TM_PROCESS_DTB,
-                        .dtb = dtb,
-                        .addr = runs[i].start + offset
-                    );
-
-                    // A page that went away since the runs were listed is written as zeroes
-                    if (VMI_FAILURE == vmi_read(vmi, &ctx, SIZE_4KB, page, nullptr))
-                        memset(page, 0, SIZE_4KB);
-                    ok = writer->append(page, SIZE_4KB);
-                }
-            }
-
-            ok = writer->finish() && ok;
-            dump_size = writer->data_size();
-        }
+        ok = write_core(vmi, dtb, this->memory_runs(vmi, process_base, dtb), (procdump_dir / data_file_name).string(),
+                dump_compression, &dump_size);
     }
 
     if (ok)
     {
-        umask(S_IWGRP | S_IWOTH);
-        FILE* fp = fopen((procdump_dir / (data_file_name + ".metadata"s)).c_str(), "w");
-        if (fp)
-        {
-            json_object* jobj = json_object_new_object();
-            json_object_object_add(jobj, "DumpSize", json_object_new_string_fmt("0x%" PRIx64, dump_size));
-            json_object_object_add(jobj, "PID", json_object_new_int(data.pid));
-            json_object_object_add(jobj, "PPID", json_object_new_int(data.ppid));
-            json_object_object_add(jobj, "ProcessName", json_object_new_string(data.name ? data.name : ""));
-            json_object_object_add(jobj, "TargetPID", json_object_new_int(data.pid));
-            json_object_object_add(jobj, "TargetName", json_object_new_string(data.name ? data.name : ""));
-            json_object_object_add(jobj, "Compression", json_object_new_string(dump_compression_name(dump_compression)));
-            json_object_object_add(jobj, "Status", json_object_new_string("Success"));
-            json_object_object_add(jobj, "DataFileName", json_object_new_string(data_file_name.data()));
-            json_object_object_add(jobj, "SequenceNumber", json_object_new_int(idx));
-            fprintf(fp, "%s\n", json_object_get_string(jobj));
-            fclose(fp);
-            json_object_put(jobj);
-        }
+        write_metadata(procdump_dir / (data_file_name + ".metadata"s), data, dump_size, dump_compression, data_file_name, idx);
         this->finished.insert(data.pid);
     }
 

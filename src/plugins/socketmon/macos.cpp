@@ -163,6 +163,35 @@ int macos_socketmon::socket_family(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     return family;
 }
 
+static std::string family_name(int family)
+{
+    switch (family)
+    {
+        case MACOS_AF_INET:
+            return "AF_INET";
+        case MACOS_AF_INET6:
+            return "AF_INET6";
+        case MACOS_AF_UNIX:
+            return "AF_UNIX";
+        default:
+            return std::to_string(family);
+    }
+}
+
+/* TCP or UDP; for a local socket, its type */
+static std::string protocol_name(int family, int16_t type, uint16_t protocol)
+{
+    if (protocol == MACOS_IPPROTO_TCP)
+        return "TCP";
+    if (protocol == MACOS_IPPROTO_UDP)
+        return "UDP";
+    if (family != MACOS_AF_UNIX)
+        return std::to_string(protocol);
+    if (type == MACOS_SOCK_STREAM)
+        return "STREAM";
+    return type == MACOS_SOCK_DGRAM ? "DGRAM" : std::to_string(type);
+}
+
 void macos_socketmon::describe_socket(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t socket, fields_t& fields)
 {
     int16_t type = 0;
@@ -172,11 +201,8 @@ void macos_socketmon::describe_socket(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     this->read_kernel(drakvuf, info, socket + this->socket_so_type, &type, sizeof(type));
     this->read_kernel(drakvuf, info, socket + this->socket_so_protocol, &protocol, sizeof(protocol));
 
-    fields.emplace_back("Family", family == MACOS_AF_INET ? "AF_INET" : family == MACOS_AF_INET6 ? "AF_INET6" :
-        family == MACOS_AF_UNIX ? "AF_UNIX" : std::to_string(family));
-    fields.emplace_back("Protocol", protocol == MACOS_IPPROTO_TCP ? "TCP" : protocol == MACOS_IPPROTO_UDP ? "UDP" :
-        family == MACOS_AF_UNIX ? (type == MACOS_SOCK_STREAM ? "STREAM" : type == MACOS_SOCK_DGRAM ? "DGRAM" : std::to_string(type)) :
-        std::to_string(protocol));
+    fields.emplace_back("Family", family_name(family));
+    fields.emplace_back("Protocol", protocol_name(family, type, protocol));
 
     // The port the socket is bound to, for the internet families: so->so_pcb is a struct inpcb
     if (family == MACOS_AF_INET || family == MACOS_AF_INET6)

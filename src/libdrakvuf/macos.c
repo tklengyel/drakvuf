@@ -233,6 +233,52 @@ addr_t macos_get_current_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
  * the volume is mounted on. A firmlink target (/System/Volumes/Data/Users) is named
  * after its firmlink (/Users).
  */
+/*
+ * Where the walk goes instead of the vnode: the vnode a volume root is mounted on, or the firmlink
+ * of a firmlink target. Returns false when the walk must stop, and *next = 0 when the vnode itself
+ * is to be named.
+ */
+static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags, addr_t* next)
+{
+    *next = 0;
+
+    if ( flags & MACOS_VROOT )
+    {
+        addr_t mount = 0;
+        if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
+            return false;
+        /* The root of the root volume covers nothing: the walk is over */
+        return kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], next) &&
+            *next >= MACOS_MIN_KERNEL_ADDRESS;
+    }
+
+    addr_t link = 0;
+    uint32_t link_flags = 0;
+    if ( (flags & MACOS_VFMLINKTARGET) && drakvuf->offsets[MACOS_VNODE_V_FMLINK] &&
+        kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FMLINK], &link) && link >= MACOS_MIN_KERNEL_ADDRESS &&
+        kernel_read_32(drakvuf, link + drakvuf->offsets[MACOS_VNODE_V_FLAG], &link_flags) && !(link_flags & MACOS_VFMLINKTARGET) )
+        *next = link;
+
+    return true;
+}
+
+/* Puts "/<name of the vnode>" in front of the path. */
+static bool macos_prepend_vnode_name(drakvuf_t drakvuf, addr_t vnode, GString* path)
+{
+    addr_t name_addr = 0;
+    if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_NAME], &name_addr) || name_addr < MACOS_MIN_KERNEL_ADDRESS )
+        return false;
+
+    char* name = kernel_read_str(drakvuf, name_addr);
+    if ( !name )
+        return false;
+
+    g_string_prepend(path, name);
+    g_string_prepend_c(path, '/');
+    g_free(name);
+    return true;
+}
+
 char* macos_get_filepath_from_vnode(drakvuf_t drakvuf, addr_t vnode)
 {
     if ( !drakvuf->offsets[MACOS_VNODE_V_NAME] || !drakvuf->offsets[MACOS_VNODE_V_PARENT] )
@@ -245,44 +291,18 @@ char* macos_get_filepath_from_vnode(drakvuf_t drakvuf, addr_t vnode)
         uint32_t flags = 0;
         addr_t next = 0;
 
-        if ( !kernel_read_32(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FLAG], &flags) )
+        if ( !kernel_read_32(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FLAG], &flags) ||
+            !macos_vnode_redirect(drakvuf, vnode, flags, &next) )
             break;
 
-        if ( flags & MACOS_VROOT )
+        if ( next )
         {
-            addr_t mount = 0;
-            if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
-                break;
-            if ( !kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], &next) )
-                break;
             vnode = next;
             continue;
         }
 
-        if ( (flags & MACOS_VFMLINKTARGET) && drakvuf->offsets[MACOS_VNODE_V_FMLINK] &&
-            kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FMLINK], &next) && next >= MACOS_MIN_KERNEL_ADDRESS )
-        {
-            uint32_t link_flags = 0;
-            if ( kernel_read_32(drakvuf, next + drakvuf->offsets[MACOS_VNODE_V_FLAG], &link_flags) && !(link_flags & MACOS_VFMLINKTARGET) )
-            {
-                vnode = next;
-                continue;
-            }
-        }
-
-        addr_t name_addr = 0;
-        if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_NAME], &name_addr) || name_addr < MACOS_MIN_KERNEL_ADDRESS )
-            break;
-
-        char* name = kernel_read_str(drakvuf, name_addr);
-        if ( !name )
-            break;
-
-        g_string_prepend(path, name);
-        g_string_prepend_c(path, '/');
-        g_free(name);
-
-        if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_PARENT], &vnode) )
+        if ( !macos_prepend_vnode_name(drakvuf, vnode, path) ||
+            !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_PARENT], &vnode) )
             break;
     }
 
@@ -725,6 +745,39 @@ static bool read_uleb128(const uint8_t* data, size_t size, size_t* pos, uint64_t
     return false;
 }
 
+/*
+ * Among the children of a trie node, whose list starts at *pos, the one whose edge is a prefix of
+ * *symbol: *symbol moves past the edge and *node becomes the child. False when none matches or the
+ * trie is malformed.
+ */
+static bool macho_trie_descend(const uint8_t* trie, size_t size, size_t pos, const char** symbol, size_t* node)
+{
+    unsigned int children = trie[pos++];
+
+    for (unsigned int i = 0; i < children; i++)
+    {
+        const char* edge = (const char*)trie + pos;
+        size_t edge_len = strnlen(edge, size - pos);
+        uint64_t child = 0;
+
+        if ( edge_len == size - pos )
+            return false;
+
+        pos += edge_len + 1;
+        if ( !read_uleb128(trie, size, &pos, &child) )
+            return false;
+
+        if ( edge_len && !strncmp(*symbol, edge, edge_len) && child < size )
+        {
+            *symbol += edge_len;
+            *node = child;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* The offset of a symbol from the start of its image, looked up in the image's export trie. */
 static bool macho_trie_lookup(const uint8_t* trie, size_t size, const char* symbol, uint64_t* offset)
 {
@@ -747,68 +800,78 @@ static bool macho_trie_lookup(const uint8_t* trie, size_t size, const char* symb
         }
 
         pos += terminal_size;
-        if ( pos >= size )
-            return false;
-
-        unsigned int children = trie[pos++];
-        bool descended = false;
-
-        for (unsigned int i = 0; i < children && !descended; i++)
-        {
-            const char* edge = (const char*)trie + pos;
-            size_t edge_len = strnlen(edge, size - pos);
-            uint64_t child = 0;
-
-            if ( edge_len == size - pos )
-                return false;
-
-            pos += edge_len + 1;
-            if ( !read_uleb128(trie, size, &pos, &child) )
-                return false;
-
-            if ( edge_len && !strncmp(symbol, edge, edge_len) && child < size )
-            {
-                symbol += edge_len;
-                node = child;
-                descended = true;
-            }
-        }
-
-        if ( !descended )
+        if ( pos >= size || !macho_trie_descend(trie, size, pos, &symbol, &node) )
             return false;
     }
 }
 
-static addr_t macho_export_to_va(drakvuf_t drakvuf, addr_t dtb, addr_t image, const char* symbol)
+/* What an image's load commands say about where its export trie is */
+typedef struct
+{
+    uint64_t text_vmaddr;
+    uint64_t linkedit_vmaddr;
+    uint64_t linkedit_fileoff;
+    uint32_t export_off;
+    uint32_t export_size;
+    bool has_text;
+    bool has_linkedit;
+} macho_export_info_t;
+
+/* Takes what matters from one load command, whose size was checked to be at least 8 */
+static void macho_parse_load_command(const uint8_t* command, uint32_t cmd, uint32_t cmdsize, macho_export_info_t* info)
+{
+    /* struct segment_command_64 { cmd, cmdsize, char segname[16], uint64_t vmaddr, vmsize, fileoff, ... } */
+    if ( cmd == MACHO_LC_SEGMENT_64 && cmdsize >= 48 )
+    {
+        const char* segname = (const char*)command + 8;
+        if ( !strncmp(segname, "__TEXT", 16) )
+        {
+            memcpy(&info->text_vmaddr, command + 24, 8);
+            info->has_text = true;
+        }
+        else if ( !strncmp(segname, "__LINKEDIT", 16) )
+        {
+            memcpy(&info->linkedit_vmaddr, command + 24, 8);
+            memcpy(&info->linkedit_fileoff, command + 40, 8);
+            info->has_linkedit = true;
+        }
+    }
+    /* struct linkedit_data_command { cmd, cmdsize, uint32_t dataoff, datasize } */
+    else if ( cmd == MACHO_LC_DYLD_EXPORTS_TRIE && cmdsize >= 16 )
+    {
+        memcpy(&info->export_off, command + 8, 4);
+        memcpy(&info->export_size, command + 12, 4);
+    }
+    /* struct dyld_info_command { cmd, cmdsize, rebase, bind, weak_bind, lazy_bind (off, size each), export_off, export_size } */
+    else if ( (cmd == MACHO_LC_DYLD_INFO || cmd == MACHO_LC_DYLD_INFO_ONLY) && cmdsize >= 48 )
+    {
+        memcpy(&info->export_off, command + 40, 4);
+        memcpy(&info->export_size, command + 44, 4);
+    }
+}
+
+/* Reads the Mach-O header and load commands of an image and finds its export trie */
+static bool macho_read_export_info(drakvuf_t drakvuf, addr_t dtb, addr_t image, macho_export_info_t* info)
 {
     uint32_t header[8] = { 0 };
-    addr_t va = 0;
 
     if ( sizeof(header) != user_read(drakvuf, dtb, image, sizeof(header), (uint8_t*)header) || header[0] != MACHO_MAGIC_64 )
-        return 0;
+        return false;
 
     uint32_t ncmds = header[4];
     uint32_t sizeofcmds = header[5];
     if ( !sizeofcmds || sizeofcmds > MACOS_MAX_LOAD_COMMANDS_SIZE )
-        return 0;
+        return false;
 
     uint8_t* commands = (uint8_t*)g_try_malloc0(sizeofcmds);
     if ( !commands )
-        return 0;
+        return false;
 
     if ( sizeofcmds != user_read(drakvuf, dtb, image + sizeof(header), sizeofcmds, commands) )
     {
         g_free(commands);
-        return 0;
+        return false;
     }
-
-    uint64_t text_vmaddr = 0;
-    uint64_t linkedit_vmaddr = 0;
-    uint64_t linkedit_fileoff = 0;
-    uint32_t export_off = 0;
-    uint32_t export_size = 0;
-    bool has_text = false;
-    bool has_linkedit = false;
 
     for (uint32_t i = 0, pos = 0; i < ncmds && pos + 8 <= sizeofcmds; i++)
     {
@@ -819,51 +882,32 @@ static addr_t macho_export_to_va(drakvuf_t drakvuf, addr_t dtb, addr_t image, co
         if ( cmdsize < 8 || cmdsize > sizeofcmds - pos )
             break;
 
-        /* struct segment_command_64 { cmd, cmdsize, char segname[16], uint64_t vmaddr, vmsize, fileoff, ... } */
-        if ( cmd == MACHO_LC_SEGMENT_64 && cmdsize >= 48 )
-        {
-            const char* segname = (const char*)commands + pos + 8;
-            if ( !strncmp(segname, "__TEXT", 16) )
-            {
-                memcpy(&text_vmaddr, commands + pos + 24, 8);
-                has_text = true;
-            }
-            else if ( !strncmp(segname, "__LINKEDIT", 16) )
-            {
-                memcpy(&linkedit_vmaddr, commands + pos + 24, 8);
-                memcpy(&linkedit_fileoff, commands + pos + 40, 8);
-                has_linkedit = true;
-            }
-        }
-        /* struct linkedit_data_command { cmd, cmdsize, uint32_t dataoff, datasize } */
-        else if ( cmd == MACHO_LC_DYLD_EXPORTS_TRIE && cmdsize >= 16 )
-        {
-            memcpy(&export_off, commands + pos + 8, 4);
-            memcpy(&export_size, commands + pos + 12, 4);
-        }
-        /* struct dyld_info_command { cmd, cmdsize, rebase, bind, weak_bind, lazy_bind (off, size each), export_off, export_size } */
-        else if ( (cmd == MACHO_LC_DYLD_INFO || cmd == MACHO_LC_DYLD_INFO_ONLY) && cmdsize >= 48 )
-        {
-            memcpy(&export_off, commands + pos + 40, 4);
-            memcpy(&export_size, commands + pos + 44, 4);
-        }
-
+        macho_parse_load_command(commands + pos, cmd, cmdsize, info);
         pos += cmdsize;
     }
 
     g_free(commands);
 
-    if ( !has_text || !has_linkedit || !export_size || export_size > MACOS_MAX_EXPORT_TRIE_SIZE || export_off < linkedit_fileoff )
+    return info->has_text && info->has_linkedit && info->export_size &&
+        info->export_size <= MACOS_MAX_EXPORT_TRIE_SIZE && info->export_off >= info->linkedit_fileoff;
+}
+
+static addr_t macho_export_to_va(drakvuf_t drakvuf, addr_t dtb, addr_t image, const char* symbol)
+{
+    macho_export_info_t info = { 0 };
+    addr_t va = 0;
+
+    if ( !macho_read_export_info(drakvuf, dtb, image, &info) )
         return 0;
 
     /* Every segment of an image is slid by the same amount, in the shared cache too */
-    addr_t trie_addr = linkedit_vmaddr + (image - text_vmaddr) + (export_off - linkedit_fileoff);
-    uint8_t* trie = (uint8_t*)g_try_malloc0(export_size);
+    addr_t trie_addr = info.linkedit_vmaddr + (image - info.text_vmaddr) + (info.export_off - info.linkedit_fileoff);
+    uint8_t* trie = (uint8_t*)g_try_malloc0(info.export_size);
     if ( !trie )
         return 0;
 
     uint64_t offset = 0;
-    if ( user_read(drakvuf, dtb, trie_addr, export_size, trie) && macho_trie_lookup(trie, export_size, symbol, &offset) )
+    if ( user_read(drakvuf, dtb, trie_addr, info.export_size, trie) && macho_trie_lookup(trie, info.export_size, symbol, &offset) )
         va = image + offset;
 
     g_free(trie);

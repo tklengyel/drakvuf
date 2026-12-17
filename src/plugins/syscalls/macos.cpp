@@ -181,32 +181,66 @@ static bool ends_with(const std::string& s, const char* suffix)
  * argument sits in an 8-byte slot, padded on both sides by the members that end in
  * _l_ and _r_.
  */
-std::vector<macos_syscall_arg> macos_syscalls::get_arguments(json_object* json, const std::string& name, int16_t narg)
+/* The fields of struct name_args in the profile, or nullptr */
+static json_object* args_struct_fields(json_object* json, const std::string& name)
 {
-    std::vector<macos_syscall_arg> args;
-    std::map<uint64_t, macos_syscall_arg> by_slot;
     json_object* user_types = nullptr;
-    json_object* base_types = nullptr;
     json_object* jstruct = nullptr;
     json_object* fields = nullptr;
 
-    json_object_object_get_ex(json, "base_types", &base_types);
+    if (!json_object_object_get_ex(json, "user_types", &user_types))
+        return nullptr;
 
     // Most handlers are name(struct name_args*); some Mach traps are name_trap(struct name_args*) or the reverse
     std::vector<std::string> candidates = { name + "_args", name + "_trap_args" };
     if (ends_with(name, "_trap"))
         candidates.push_back(name.substr(0, name.size() - 5) + "_args");
 
-    if (json_object_object_get_ex(json, "user_types", &user_types))
+    for (const auto& candidate : candidates)
     {
-        for (const auto& candidate : candidates)
-        {
-            if (json_object_object_get_ex(user_types, candidate.c_str(), &jstruct) &&
-                json_object_object_get_ex(jstruct, "fields", &fields))
-                break;
-            fields = nullptr;
-        }
+        if (json_object_object_get_ex(user_types, candidate.c_str(), &jstruct) &&
+            json_object_object_get_ex(jstruct, "fields", &fields))
+            return fields;
     }
+    return nullptr;
+}
+
+/* The size of an argument whose type is a base type of 1, 2 or 4 bytes; 8 otherwise */
+static uint8_t argument_size(json_object* base_types, json_object* field)
+{
+    json_object* type = nullptr;
+    json_object* type_name = nullptr;
+    json_object* base = nullptr;
+    json_object* size = nullptr;
+
+    if (base_types &&
+        json_object_object_get_ex(field, "type", &type) &&
+        json_object_object_get_ex(type, "name", &type_name) &&
+        json_object_object_get_ex(base_types, json_object_get_string(type_name), &base) &&
+        json_object_object_get_ex(base, "size", &size))
+    {
+        int bytes = json_object_get_int(size);
+        if (bytes == 1 || bytes == 2 || bytes == 4)
+            return static_cast<uint8_t>(bytes);
+    }
+    return 8;
+}
+
+static bool is_path_argument(const std::string& field_name, const std::string& name)
+{
+    auto only_for = macos_string_arguments_of.find(field_name);
+    return macos_string_arguments.count(field_name) ||
+        (only_for != macos_string_arguments_of.end() && only_for->second.count(name));
+}
+
+std::vector<macos_syscall_arg> macos_syscalls::get_arguments(json_object* json, const std::string& name, int16_t narg)
+{
+    std::vector<macos_syscall_arg> args;
+    std::map<uint64_t, macos_syscall_arg> by_slot;
+    json_object* base_types = nullptr;
+    json_object* fields = args_struct_fields(json, name);
+
+    json_object_object_get_ex(json, "base_types", &base_types);
 
     if (fields)
     {
@@ -214,30 +248,13 @@ std::vector<macos_syscall_arg> macos_syscalls::get_arguments(json_object* json, 
         {
             std::string field_name = field;
             json_object* offset = nullptr;
-            json_object* type = nullptr;
-            json_object* type_name = nullptr;
-            json_object* base = nullptr;
-            json_object* size = nullptr;
 
             if (ends_with(field_name, "_l_") || ends_with(field_name, "_r_"))
                 continue;
             if (!json_object_object_get_ex(value, "offset", &offset))
                 continue;
 
-            macos_syscall_arg arg = { field_name, 8, false };
-            if (json_object_object_get_ex(value, "type", &type) &&
-                json_object_object_get_ex(type, "name", &type_name) && base_types &&
-                json_object_object_get_ex(base_types, json_object_get_string(type_name), &base) &&
-                json_object_object_get_ex(base, "size", &size))
-            {
-                int bytes = json_object_get_int(size);
-                if (bytes == 1 || bytes == 2 || bytes == 4)
-                    arg.size = bytes;
-            }
-            auto only_for = macos_string_arguments_of.find(field_name);
-            arg.is_path = macos_string_arguments.count(field_name) ||
-                (only_for != macos_string_arguments_of.end() && only_for->second.count(name));
-
+            macos_syscall_arg arg = { field_name, argument_size(base_types, value), is_path_argument(field_name, name) };
             by_slot[json_object_get_uint64(offset) / 8] = arg;
         }
     }
@@ -443,15 +460,97 @@ static bool xpc_u32(const std::vector<uint8_t>& data, size_t& pos, uint32_t* val
     return true;
 }
 
-static bool xpc_object(const std::vector<uint8_t>& data, size_t& pos, std::string& out, int depth)
+static bool xpc_object(const std::vector<uint8_t>& data, size_t& pos, std::string& out, int depth);
+
+/* int64, uint64, date and double: 8 bytes */
+static bool xpc_number(const std::vector<uint8_t>& data, size_t& pos, std::string& out, uint32_t type)
 {
-    uint32_t type = 0;
-    uint32_t length = 0;
-    uint32_t count = 0;
     uint64_t value = 0;
 
-    if (depth > MACOS_XPC_MAX_DEPTH || out.size() > MACOS_XPC_MAX_TEXT || !xpc_u32(data, pos, &type))
+    if (pos + 8 > data.size())
         return false;
+    memcpy(&value, data.data() + pos, 8);
+    pos += 8;
+
+    if (type == XPC_TYPE_DOUBLE)
+    {
+        double number = 0;
+        memcpy(&number, &value, 8);
+        out += std::to_string(number);
+    }
+    else
+        out += type == XPC_TYPE_INT64 ? std::to_string((int64_t)value) : std::to_string(value);
+    return true;
+}
+
+/* string and data: a length, then the bytes */
+static bool xpc_bytes(const std::vector<uint8_t>& data, size_t& pos, std::string& out, uint32_t type)
+{
+    uint32_t length = 0;
+
+    if (!xpc_u32(data, pos, &length) || length > data.size() - pos)
+        return false;
+
+    if (type == XPC_TYPE_STRING)
+    {
+        out += "'";
+        for (uint32_t i = 0; i < length && data[pos + i]; i++)
+        {
+            char c = (char)data[pos + i];
+            out += (c >= 0x20 && c < 0x7f && c != '\'') ? c : '?';
+        }
+        out += "'";
+    }
+    else
+        out += "<" + std::to_string(length) + " bytes>";
+
+    pos += (length + 3) & ~3U;
+    return true;
+}
+
+/* The key of a dictionary entry: a string padded to 4 bytes */
+static bool xpc_key(const std::vector<uint8_t>& data, size_t& pos, std::string& out)
+{
+    size_t key = pos;
+    while (pos < data.size() && data[pos])
+        pos++;
+    if (pos >= data.size())
+        return false;
+
+    out.append((const char*)data.data() + key, pos - key);
+    out += ":";
+    pos = (pos + 4) & ~(size_t)3;
+    return true;
+}
+
+/* array and dictionary: a length, a count, then the objects, each after its key in a dictionary */
+static bool xpc_container(const std::vector<uint8_t>& data, size_t& pos, std::string& out, uint32_t type, int depth)
+{
+    uint32_t length = 0;
+    uint32_t count = 0;
+    bool dictionary = type == XPC_TYPE_DICTIONARY;
+
+    if (!xpc_u32(data, pos, &length) || !xpc_u32(data, pos, &count) || count > 4096)
+        return false;
+
+    out += dictionary ? "{" : "[";
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if (i)
+            out += ",";
+        if (dictionary && !xpc_key(data, pos, out))
+            return false;
+        if (!xpc_object(data, pos, out, depth + 1))
+            return false;
+    }
+    out += dictionary ? "}" : "]";
+    return true;
+}
+
+/* The objects of a fixed size, or whose value is elsewhere */
+static bool xpc_small(const std::vector<uint8_t>& data, size_t& pos, std::string& out, uint32_t type)
+{
+    uint32_t value = 0;
 
     switch (type)
     {
@@ -459,47 +558,10 @@ static bool xpc_object(const std::vector<uint8_t>& data, size_t& pos, std::strin
             out += "null";
             return true;
         case XPC_TYPE_BOOL:
-            if (!xpc_u32(data, pos, &length))
+            if (!xpc_u32(data, pos, &value))
                 return false;
-            out += length ? "true" : "false";
+            out += value ? "true" : "false";
             return true;
-        case XPC_TYPE_INT64:
-        case XPC_TYPE_UINT64:
-        case XPC_TYPE_DATE:
-        case XPC_TYPE_DOUBLE:
-            if (pos + 8 > data.size())
-                return false;
-            memcpy(&value, data.data() + pos, 8);
-            pos += 8;
-            if (type == XPC_TYPE_DOUBLE)
-            {
-                double number = 0;
-                memcpy(&number, &value, 8);
-                out += std::to_string(number);
-            }
-            else
-                out += type == XPC_TYPE_INT64 ? std::to_string((int64_t)value) : std::to_string(value);
-            return true;
-        case XPC_TYPE_STRING:
-        case XPC_TYPE_DATA:
-        {
-            if (!xpc_u32(data, pos, &length) || length > data.size() - pos)
-                return false;
-            if (type == XPC_TYPE_STRING)
-            {
-                out += "'";
-                for (uint32_t i = 0; i < length && data[pos + i]; i++)
-                {
-                    char c = (char)data[pos + i];
-                    out += (c >= 0x20 && c < 0x7f && c != '\'') ? c : '?';
-                }
-                out += "'";
-            }
-            else
-                out += "<" + std::to_string(length) + " bytes>";
-            pos += (length + 3) & ~3U;
-            return true;
-        }
         case XPC_TYPE_UUID:
             if (pos + 16 > data.size())
                 return false;
@@ -512,42 +574,39 @@ static bool xpc_object(const std::vector<uint8_t>& data, size_t& pos, std::strin
             out += type == XPC_TYPE_FD ? "<fd>" : "<port>";
             return true;
         case XPC_TYPE_SHMEM:
-            if (!xpc_u32(data, pos, &length))
+            if (!xpc_u32(data, pos, &value))
                 return false;
             out += "<shmem>";
             return true;
-        case XPC_TYPE_ARRAY:
-        case XPC_TYPE_DICTIONARY:
-        {
-            if (!xpc_u32(data, pos, &length) || !xpc_u32(data, pos, &count) || count > 4096)
-                return false;
-
-            out += type == XPC_TYPE_ARRAY ? "[" : "{";
-            for (uint32_t i = 0; i < count; i++)
-            {
-                if (i)
-                    out += ",";
-                if (type == XPC_TYPE_DICTIONARY)
-                {
-                    size_t key = pos;
-                    while (pos < data.size() && data[pos])
-                        pos++;
-                    if (pos >= data.size())
-                        return false;
-                    out.append((const char*)data.data() + key, pos - key);
-                    out += ":";
-                    pos = (pos + 4) & ~(size_t)3;
-                }
-                if (!xpc_object(data, pos, out, depth + 1))
-                    return false;
-            }
-            out += type == XPC_TYPE_ARRAY ? "]" : "}";
-            return true;
-        }
         default:
             // A type this does not know, whose size is unknown: stop here
             out += "<type " + std::to_string(type >> 12) + ">";
             return false;
+    }
+}
+
+static bool xpc_object(const std::vector<uint8_t>& data, size_t& pos, std::string& out, int depth)
+{
+    uint32_t type = 0;
+
+    if (depth > MACOS_XPC_MAX_DEPTH || out.size() > MACOS_XPC_MAX_TEXT || !xpc_u32(data, pos, &type))
+        return false;
+
+    switch (type)
+    {
+        case XPC_TYPE_INT64:
+        case XPC_TYPE_UINT64:
+        case XPC_TYPE_DATE:
+        case XPC_TYPE_DOUBLE:
+            return xpc_number(data, pos, out, type);
+        case XPC_TYPE_STRING:
+        case XPC_TYPE_DATA:
+            return xpc_bytes(data, pos, out, type);
+        case XPC_TYPE_ARRAY:
+        case XPC_TYPE_DICTIONARY:
+            return xpc_container(data, pos, out, type, depth);
+        default:
+            return xpc_small(data, pos, out, type);
     }
 }
 
@@ -635,6 +694,37 @@ std::string macos_syscalls::xpc_payload(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     return text;
 }
 
+static const char* mach_msg_operation(bool send, bool receive)
+{
+    if (send)
+        return receive ? "send|receive" : "send";
+    return receive ? "receive" : "none";
+}
+
+/*
+ * With MACH64_MSG_VECTOR the first argument is an array, of send_size elements, of
+ *   mach_msg_vector_t { uint64_t msgv_data; uint64_t msgv_rcv_addr; uint32_t msgv_send_size; uint32_t msgv_rcv_size; }
+ * whose first element is the message itself. *size is 0 when the array cannot be read.
+ */
+static void first_vector_element(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t* message, uint32_t* size)
+{
+    uint64_t vector[3] = { 0 };
+    auto vmi = vmi_lock_guard(drakvuf);
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = info->regs->cr3,
+        .addr = *message
+    );
+
+    if (VMI_SUCCESS == vmi_read(vmi, &ctx, sizeof(vector), vector, nullptr))
+    {
+        *message = vector[0];
+        *size = (uint32_t)(vector[2] & 0xffffffff);
+    }
+    else
+        *size = 0;
+}
+
 /*
  * mach_msg2_trap() gets the header of the message in registers, two 32-bit fields per argument:
  *   data, options, msgh_bits | send_size << 32, msgh_remote_port | msgh_local_port << 32,
@@ -653,7 +743,7 @@ void macos_syscalls::decode_mach_msg2(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     bool send = options & MACOS_MACH64_SEND_MSG;
     bool receive = options & MACOS_MACH64_RCV_MSG;
 
-    this->fmt_args.push_back(keyval("Operation", fmt::Rstr(std::string(send && receive ? "send|receive" : send ? "send" : receive ? "receive" : "none"))));
+    this->fmt_args.push_back(keyval("Operation", fmt::Rstr(std::string(mach_msg_operation(send, receive)))));
 
     if (send)
     {
@@ -681,27 +771,8 @@ void macos_syscalls::decode_mach_msg2(drakvuf_t drakvuf, drakvuf_trap_info_t* in
             addr_t message = values[0];
             uint32_t message_size = send_size;
 
-            // With MACH64_MSG_VECTOR the first argument is an array, of send_size elements, of
-            //   mach_msg_vector_t { uint64_t msgv_data; uint64_t msgv_rcv_addr; uint32_t msgv_send_size; uint32_t msgv_rcv_size; }
-            // whose first element is the message itself
             if (options & MACOS_MACH64_MSG_VECTOR)
-            {
-                uint64_t vector[3] = { 0 };
-                auto vmi = vmi_lock_guard(drakvuf);
-                ACCESS_CONTEXT(ctx,
-                    .translate_mechanism = VMI_TM_PROCESS_DTB,
-                    .dtb = info->regs->cr3,
-                    .addr = message
-                );
-
-                if (VMI_SUCCESS == vmi_read(vmi, &ctx, sizeof(vector), vector, nullptr))
-                {
-                    message = vector[0];
-                    message_size = (uint32_t)(vector[2] & 0xffffffff);
-                }
-                else
-                    message_size = 0;
-            }
+                first_vector_element(drakvuf, info, &message, &message_size);
 
             std::string xpc = this->xpc_payload(drakvuf, info, message, (uint32_t)(values[2] & 0xffffffff), message_size);
             if (!xpc.empty())
@@ -888,6 +959,34 @@ bool macos_syscalls::register_hook(const std::string& name, uint16_t number, boo
     return true;
 }
 
+/* The handlers are in __TEXT, which starts at _mh_execute_header: one slide for all. */
+static void load_text_symbols(json_object* symbols, addr_t slide, std::unordered_map<addr_t, std::string>& names)
+{
+    json_object_object_foreach(symbols, symbol, value)
+    {
+        json_object* address = nullptr;
+        if (json_object_object_get_ex(value, "address", &address))
+            names.emplace(json_object_get_uint64(address) + slide, symbol);
+    }
+}
+
+/* The handler and the argument count of a table entry: sy_narg is an int16_t, mach_trap_arg_count an unsigned char */
+static bool read_table_entry(vmi_instance_t vmi, bool mach, addr_t handler_addr, addr_t narg_addr, addr_t* handler, uint16_t* narg)
+{
+    uint8_t narg8 = 0;
+
+    if (VMI_FAILURE == vmi_read_addr_va(vmi, handler_addr, 0, handler))
+        return false;
+
+    if (!mach)
+        return VMI_SUCCESS == vmi_read_16_va(vmi, narg_addr, 0, narg);
+
+    if (VMI_FAILURE == vmi_read_8_va(vmi, narg_addr, 0, &narg8))
+        return false;
+    *narg = narg8;
+    return true;
+}
+
 bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
 {
     const macos_table& layout = mach ? macos_mach_table : macos_bsd_table;
@@ -925,17 +1024,9 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
         json_object* symbols = nullptr;
         uint32_t count = 0;
 
-        // The handlers are in __TEXT, which starts at _mh_execute_header: one slide for all.
         std::unordered_map<addr_t, std::string>& names = this->text_symbols;
         if (names.empty() && json_object_object_get_ex(json, "symbols", &symbols))
-        {
-            json_object_object_foreach(symbols, symbol, value)
-            {
-                json_object* address = nullptr;
-                if (json_object_object_get_ex(value, "address", &address))
-                    names.emplace(json_object_get_uint64(address) - text_in_binary + text, symbol);
-            }
-        }
+            load_text_symbols(symbols, text - text_in_binary, names);
 
         if (VMI_FAILURE == vmi_read_32_va(vmi, count_addr, 0, &count) || !count || count > 4096)
         {
@@ -948,19 +1039,8 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
             addr_t entry = table + number * entry_size;
             addr_t handler = 0;
             uint16_t narg = 0;
-            uint8_t narg8 = 0;
 
-            if (VMI_FAILURE == vmi_read_addr_va(vmi, entry + handler_offset, 0, &handler))
-                continue;
-
-            // sy_narg is an int16_t, mach_trap_arg_count an unsigned char
-            if (mach)
-            {
-                if (VMI_FAILURE == vmi_read_8_va(vmi, entry + narg_offset, 0, &narg8))
-                    continue;
-                narg = narg8;
-            }
-            else if (VMI_FAILURE == vmi_read_16_va(vmi, entry + narg_offset, 0, &narg))
+            if (!read_table_entry(vmi, mach, entry + handler_offset, entry + narg_offset, &handler, &narg))
                 continue;
 
             auto it = names.find(handler);

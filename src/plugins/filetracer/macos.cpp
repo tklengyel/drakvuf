@@ -448,6 +448,30 @@ event_response_t macos_filetracer::rename_cb(drakvuf_t drakvuf, drakvuf_trap_inf
     return VMI_EVENT_RESPONSE_NONE;
 }
 
+/* The attributes set whose value is not printed: which times, the flags, the ACL */
+static void add_changed_flags(uint64_t active, std::vector<macos_file_field>& fields)
+{
+    std::string dates;
+
+    if (active & MACOS_VATTR_CREATE_TIME)
+        dates += "create|";
+    if (active & MACOS_VATTR_ACCESS_TIME)
+        dates += "access|";
+    if (active & MACOS_VATTR_MODIFY_TIME)
+        dates += "modify|";
+    if (active & MACOS_VATTR_CHANGE_TIME)
+        dates += "change|";
+    if (!dates.empty())
+    {
+        dates.pop_back();
+        fields.push_back({ "Times", dates, false });
+    }
+    if (active & MACOS_VATTR_FLAGS)
+        fields.push_back({ "FileFlags", "1", false });
+    if (active & MACOS_VATTR_ACL)
+        fields.push_back({ "ACL", "1", false });
+}
+
 event_response_t macos_filetracer::setattr_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
@@ -466,7 +490,6 @@ event_response_t macos_filetracer::setattr_cb(drakvuf_t drakvuf, drakvuf_trap_in
         uint16_t mode = 0;
         uint32_t id = 0;
         uint64_t size = 0;
-        std::string dates;
 
         if ((active & MACOS_VATTR_MODE) && this->read_kernel(drakvuf, info, vap + this->vnode_attr_va_mode, &mode, sizeof(mode)))
             fields.push_back({ "Mode", to_octal(mode), false });
@@ -477,23 +500,7 @@ event_response_t macos_filetracer::setattr_cb(drakvuf_t drakvuf, drakvuf_trap_in
         if ((active & MACOS_VATTR_DATA_SIZE) && this->read_kernel(drakvuf, info, vap + this->vnode_attr_va_data_size, &size, sizeof(size)))
             fields.push_back({ "Size", std::to_string(size), false });
 
-        if (active & MACOS_VATTR_CREATE_TIME)
-            dates += "create|";
-        if (active & MACOS_VATTR_ACCESS_TIME)
-            dates += "access|";
-        if (active & MACOS_VATTR_MODIFY_TIME)
-            dates += "modify|";
-        if (active & MACOS_VATTR_CHANGE_TIME)
-            dates += "change|";
-        if (!dates.empty())
-        {
-            dates.pop_back();
-            fields.push_back({ "Times", dates, false });
-        }
-        if (active & MACOS_VATTR_FLAGS)
-            fields.push_back({ "FileFlags", "1", false });
-        if (active & MACOS_VATTR_ACL)
-            fields.push_back({ "ACL", "1", false });
+        add_changed_flags(active, fields);
     }
 
     this->print_info(drakvuf, info, this->vnode_path(drakvuf, drakvuf_get_function_argument(drakvuf, info, 1)), fields);

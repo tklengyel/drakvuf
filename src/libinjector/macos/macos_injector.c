@@ -591,6 +591,100 @@ static event_response_t write_next_block(macos_injector_t* injector, drakvuf_tra
 }
 
 /* The steps of writefile and readfile, all in the borrowed thread. */
+
+/* close() the file in the target: the copy is over, injector->error says how */
+static event_response_t file_close(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    injector->step = MACOS_INJECT_FILE_CLOSED;
+    return issue_syscall(injector, info, MACOS_SYS_CLOSE, injector->fd, 0, 0);
+}
+
+/* Puts the path below the red zone, then calls open() */
+static event_response_t file_open(macos_injector_t* injector, drakvuf_trap_info_t* info, bool writing)
+{
+    /* Below the red zone: the block, then the path */
+    size_t path_size = strlen(injector->file) + 1;
+    addr_t base = (info->regs->rsp - MACOS_RED_ZONE - MACOS_FILE_BLOCK - MACOS_FILE_PATH_MAX) & ~0xfULL;
+    uint8_t probe[MACOS_FILE_BLOCK] = { 0 };
+
+    memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
+    injector->buffer_addr = base;
+
+    if ( info->regs->rsp < 0x10000 || !target_memory(injector, info, base, probe, sizeof(probe), true) ||
+        !target_memory(injector, info, base + MACOS_FILE_BLOCK, (void*)injector->file, path_size, true) )
+    {
+        injector->no_room = true;
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
+    PRINT_DEBUG("[INJECTOR] PID %d TID %u: open(%s)\n", info->proc_data.pid, info->proc_data.tid, injector->file);
+    injector->step = MACOS_INJECT_FILE_OPENED;
+    return issue_syscall(injector, info, MACOS_SYS_OPEN, base + MACOS_FILE_BLOCK,
+            writing ? MACOS_OPEN_WRITE : MACOS_OPEN_READ, MACOS_FILE_MODE);
+}
+
+/* open() returned: the first write or read */
+static event_response_t file_opened(macos_injector_t* injector, drakvuf_trap_info_t* info, bool writing, bool failed)
+{
+    if ( failed )
+    {
+        injector->error = (int)info->regs->rax;
+        fprintf(stderr, "[INJECTOR] open(%s) failed in the target: errno %d\n", injector->file, injector->error);
+        return restore_target(injector, info);
+    }
+
+    injector->fd = (int)info->regs->rax;
+    if ( writing )
+        return write_next_block(injector, info);
+
+    injector->step = MACOS_INJECT_FILE_IO;
+    return issue_syscall(injector, info, MACOS_SYS_READ, injector->fd, injector->buffer_addr, MACOS_FILE_BLOCK);
+}
+
+/* write() returned: the next block, or close() when it went wrong */
+static event_response_t file_written(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    /* write() tells how much it took, which can be less than what it was given */
+    size_t written = info->regs->rax;
+    if ( written && written <= injector->block_size )
+    {
+        injector->copied += written;
+        if ( written < injector->block_size )
+            fseek(injector->host, (long)written - (long)injector->block_size, SEEK_CUR);
+        return write_next_block(injector, info);
+    }
+    injector->error = -1;
+    return file_close(injector, info);
+}
+
+/* read() returned: the next read, or close() at the end of the file or when it went wrong */
+static event_response_t file_read(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    uint8_t block[MACOS_FILE_BLOCK];
+    size_t size = info->regs->rax;
+
+    if ( size && size <= sizeof(block) && target_memory(injector, info, injector->buffer_addr, block, size, false) &&
+        size == fwrite(block, 1, size, injector->host) )
+    {
+        injector->copied += size;
+        return issue_syscall(injector, info, MACOS_SYS_READ, injector->fd, injector->buffer_addr, MACOS_FILE_BLOCK);
+    }
+    if ( size )
+        injector->error = -1;
+    return file_close(injector, info);
+}
+
+/* write() or read() returned: go on, or close() the file */
+static event_response_t file_io(macos_injector_t* injector, drakvuf_trap_info_t* info, bool writing, bool failed)
+{
+    if ( !failed )
+        return writing ? file_written(injector, info) : file_read(injector, info);
+
+    injector->error = (int)info->regs->rax;
+    fprintf(stderr, "[INJECTOR] %s() failed in the target: errno %d\n", writing ? "write" : "read", injector->error);
+    return file_close(injector, info);
+}
+
 static event_response_t file_cb(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
     bool writing = injector->method == INJECT_METHOD_WRITE_FILE;
@@ -599,94 +693,123 @@ static event_response_t file_cb(macos_injector_t* injector, drakvuf_trap_info_t*
     switch (injector->step)
     {
         case MACOS_INJECT_FORK:
-        {
-            /* Below the red zone: the block, then the path */
-            size_t path_size = strlen(injector->file) + 1;
-            addr_t base = (info->regs->rsp - MACOS_RED_ZONE - MACOS_FILE_BLOCK - MACOS_FILE_PATH_MAX) & ~0xfULL;
-            uint8_t probe[MACOS_FILE_BLOCK] = { 0 };
-
-            memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
-            injector->buffer_addr = base;
-
-            if ( info->regs->rsp < 0x10000 || !target_memory(injector, info, base, probe, sizeof(probe), true) ||
-                !target_memory(injector, info, base + MACOS_FILE_BLOCK, (void*)injector->file, path_size, true) )
-            {
-                injector->no_room = true;
-                return VMI_EVENT_RESPONSE_NONE;
-            }
-
-            PRINT_DEBUG("[INJECTOR] PID %d TID %u: open(%s)\n", info->proc_data.pid, info->proc_data.tid, injector->file);
-            injector->step = MACOS_INJECT_FILE_OPENED;
-            return issue_syscall(injector, info, MACOS_SYS_OPEN, base + MACOS_FILE_BLOCK,
-                    writing ? MACOS_OPEN_WRITE : MACOS_OPEN_READ, MACOS_FILE_MODE);
-        }
+            return file_open(injector, info, writing);
 
         case MACOS_INJECT_FILE_OPENED:
-        {
-            if ( failed )
-            {
-                injector->error = (int)info->regs->rax;
-                fprintf(stderr, "[INJECTOR] open(%s) failed in the target: errno %d\n", injector->file, injector->error);
-                return restore_target(injector, info);
-            }
-
-            injector->fd = (int)info->regs->rax;
-            if ( writing )
-                return write_next_block(injector, info);
-
-            injector->step = MACOS_INJECT_FILE_IO;
-            return issue_syscall(injector, info, MACOS_SYS_READ, injector->fd, injector->buffer_addr, MACOS_FILE_BLOCK);
-        }
+            return file_opened(injector, info, writing, failed);
 
         case MACOS_INJECT_FILE_IO:
-        {
-            if ( failed )
-            {
-                injector->error = (int)info->regs->rax;
-                fprintf(stderr, "[INJECTOR] %s() failed in the target: errno %d\n", writing ? "write" : "read", injector->error);
-            }
-            else if ( writing )
-            {
-                /* write() tells how much it took, which can be less than what it was given */
-                size_t written = info->regs->rax;
-                if ( written && written <= injector->block_size )
-                {
-                    injector->copied += written;
-                    if ( written < injector->block_size )
-                        fseek(injector->host, (long)written - (long)injector->block_size, SEEK_CUR);
-                    return write_next_block(injector, info);
-                }
-                injector->error = -1;
-            }
-            else
-            {
-                uint8_t block[MACOS_FILE_BLOCK];
-                size_t size = info->regs->rax;
-
-                if ( size && size <= sizeof(block) && target_memory(injector, info, injector->buffer_addr, block, size, false) &&
-                    size == fwrite(block, 1, size, injector->host) )
-                {
-                    injector->copied += size;
-                    return issue_syscall(injector, info, MACOS_SYS_READ, injector->fd, injector->buffer_addr, MACOS_FILE_BLOCK);
-                }
-                if ( size )
-                    injector->error = -1;
-            }
-
-            injector->step = MACOS_INJECT_FILE_CLOSED;
-            return issue_syscall(injector, info, MACOS_SYS_CLOSE, injector->fd, 0, 0);
-        }
+            return file_io(injector, info, writing, failed);
 
         case MACOS_INJECT_FILE_CLOSED:
-        {
             PRINT_DEBUG("[INJECTOR] %" PRIu64 " bytes copied, registers restored\n", injector->copied);
             injector->rc = injector->error ? INJECTOR_FAILED : INJECTOR_SUCCEEDED;
             return restore_target(injector, info);
-        }
 
         default:
             return VMI_EVENT_RESPONSE_NONE;
     }
+}
+
+/*
+ * No room on the stack of the target's thread, or the thread is held by another change: nothing
+ * was changed. Let the thread go and wait for the next system call of the process.
+ */
+static event_response_t retry_later(macos_injector_t* injector, drakvuf_trap_info_t* info, const char* give_up)
+{
+    if ( ++injector->attempts >= MACOS_MAX_ATTEMPTS )
+    {
+        fail(injector, give_up);
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
+    PRINT_DEBUG("[INJECTOR] No room on the stack of TID %u, waiting for another system call\n", info->proc_data.tid);
+    remove_trap(injector, &injector->user_trap);
+    injector->target_tid = injector->requested_tid;
+    injector->step = MACOS_INJECT_WAIT_THREAD;
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+/* writefile and readfile: every step is in the target's thread */
+static event_response_t file_step(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    /* Taken for good from the first step on; when it cannot be taken it is let go as with no room */
+    injector->no_room = !own_thread(injector, info, MACOS_THREAD_TARGET);
+    event_response_t response = injector->no_room ? VMI_EVENT_RESPONSE_NONE : file_cb(injector, info);
+    if ( !injector->no_room )
+        return response;
+
+    return retry_later(injector, info, "Failed to write to the target's stack");
+}
+
+/* execproc, in the target's thread: the program's strings on its stack, then fork() */
+static event_response_t fork_step(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
+
+    /* Another change in progress in this thread is handled like no room on its stack */
+    if ( !own_thread(injector, info, MACOS_THREAD_TARGET) || !write_program_strings(injector, info) )
+        return retry_later(injector, info, "Failed to write the program's path and arguments to the target's stack");
+
+    PRINT_DEBUG("[INJECTOR] PID %d TID %u: fork()\n", info->proc_data.pid, info->proc_data.tid);
+    injector->step = MACOS_INJECT_FORKED;
+    return issue_syscall(injector, info, MACOS_SYS_FORK, 0, 0, 0);
+}
+
+/* fork() returned in the parent: the target gets its registers back */
+static event_response_t forked_parent(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    /* In the parent fork() returns the PID of the child */
+    if ( info->regs->rflags & X86_EFLAGS_CF )
+    {
+        injector->error = (int)info->regs->rax;
+        injector->child_done = true;
+        injector->rc = INJECTOR_FAILED;
+        fprintf(stderr, "[INJECTOR] fork() failed in the target: errno %d\n", injector->error);
+    }
+    else if ( !injector->child_pid )
+        injector->child_pid = (vmi_pid_t)info->regs->rax;
+
+    PRINT_DEBUG("[INJECTOR] PID %d: fork() returned %d, registers restored\n", info->proc_data.pid, (int)info->regs->rax);
+    drakvuf_keep_event_registers(injector->drakvuf, info);
+    copy_gprs(info->regs, &injector->saved_regs);
+    injector->parent_restored = true;
+    finish_if_done(injector);
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
+/* In the child of fork(): execve() the program, or exit() if execve() came back */
+static event_response_t forked_child(macos_injector_t* injector, drakvuf_trap_info_t* info)
+{
+    /* In the child fork() returns with RDX set to 1, and the child has a single thread: this one */
+    bool is_child = info->proc_data.pid != injector->target_pid && info->proc_data.ppid == injector->target_pid &&
+        (injector->child_pid ? info->proc_data.pid == injector->child_pid : info->regs->rdx == 1);
+    if ( !is_child || injector->child_done )
+        return VMI_EVENT_RESPONSE_NONE;
+
+    if ( !injector->exec_issued )
+    {
+        /*
+         * Refused only when another callback of this very event changed the new thread: it is tried again
+         * at the child's next hit of this breakpoint, and until then the child runs the target's code.
+         */
+        if ( !own_thread(injector, info, MACOS_THREAD_CHILD) )
+            return VMI_EVENT_RESPONSE_NONE;
+
+        PRINT_DEBUG("[INJECTOR] PID %d: execve(%s)\n", info->proc_data.pid, injector->file);
+        injector->child_pid = info->proc_data.pid;
+        injector->exec_issued = true;
+        return issue_syscall(injector, info, MACOS_SYS_EXECVE, injector->path_addr, injector->argv_addr, injector->envp_addr);
+    }
+
+    /* Back from execve(): it failed. The child has nothing else to do. */
+    injector->error = (int)info->regs->rax;
+    injector->rc = INJECTOR_FAILED;
+    injector->child_done = true;
+    fprintf(stderr, "[INJECTOR] execve(%s) failed: errno %d\n", injector->file, injector->error);
+    event_response_t response = issue_syscall(injector, info, MACOS_SYS_EXIT, MACOS_EXIT_EXEC_FAILED, 0, 0);
+    finish_if_done(injector);
+    return response;
 }
 
 static event_response_t user_step(macos_injector_t* injector, drakvuf_trap_info_t* info)
@@ -698,115 +821,17 @@ static event_response_t user_step(macos_injector_t* injector, drakvuf_trap_info_
     bool is_target = info->proc_data.pid == injector->target_pid && info->proc_data.tid == injector->target_tid;
 
     if ( injector->method != INJECT_METHOD_EXECPROC )
-    {
-        if ( !is_target )
-            return VMI_EVENT_RESPONSE_NONE;
-
-        /* Taken for good from the first step on; when it cannot be taken it is let go as with no room */
-        injector->no_room = !own_thread(injector, info, MACOS_THREAD_TARGET);
-        event_response_t response = injector->no_room ? VMI_EVENT_RESPONSE_NONE : file_cb(injector, info);
-        if ( !injector->no_room )
-            return response;
-
-        /* No room on the stack of this thread: nothing was changed, wait for another system call */
-        if ( ++injector->attempts >= MACOS_MAX_ATTEMPTS )
-        {
-            fail(injector, "Failed to write to the target's stack");
-            return VMI_EVENT_RESPONSE_NONE;
-        }
-        remove_trap(injector, &injector->user_trap);
-        injector->target_tid = injector->requested_tid;
-        injector->step = MACOS_INJECT_WAIT_THREAD;
-        return VMI_EVENT_RESPONSE_NONE;
-    }
+        return is_target ? file_step(injector, info) : VMI_EVENT_RESPONSE_NONE;
 
     switch (injector->step)
     {
         case MACOS_INJECT_FORK:
-        {
-            if ( !is_target )
-                return VMI_EVENT_RESPONSE_NONE;
-
-            memcpy(&injector->saved_regs, info->regs, sizeof(x86_registers_t));
-
-            /* Another change in progress in this thread is handled like no room on its stack */
-            if ( !own_thread(injector, info, MACOS_THREAD_TARGET) || !write_program_strings(injector, info) )
-            {
-                /*
-                 * The stack below this thread's frame is not in memory yet. Nothing was changed:
-                 * let the thread go and wait for the next system call of the process.
-                 */
-                if ( ++injector->attempts >= MACOS_MAX_ATTEMPTS )
-                {
-                    fail(injector, "Failed to write the program's path and arguments to the target's stack");
-                    return VMI_EVENT_RESPONSE_NONE;
-                }
-
-                PRINT_DEBUG("[INJECTOR] No room on the stack of TID %u, waiting for another system call\n", info->proc_data.tid);
-                remove_trap(injector, &injector->user_trap);
-                injector->target_tid = injector->requested_tid;
-                injector->step = MACOS_INJECT_WAIT_THREAD;
-                return VMI_EVENT_RESPONSE_NONE;
-            }
-
-            PRINT_DEBUG("[INJECTOR] PID %d TID %u: fork()\n", info->proc_data.pid, info->proc_data.tid);
-            injector->step = MACOS_INJECT_FORKED;
-            return issue_syscall(injector, info, MACOS_SYS_FORK, 0, 0, 0);
-        }
+            return is_target ? fork_step(injector, info) : VMI_EVENT_RESPONSE_NONE;
 
         case MACOS_INJECT_FORKED:
-        {
             if ( is_target && !injector->parent_restored )
-            {
-                /* In the parent fork() returns the PID of the child */
-                if ( info->regs->rflags & X86_EFLAGS_CF )
-                {
-                    injector->error = (int)info->regs->rax;
-                    injector->child_done = true;
-                    injector->rc = INJECTOR_FAILED;
-                    fprintf(stderr, "[INJECTOR] fork() failed in the target: errno %d\n", injector->error);
-                }
-                else if ( !injector->child_pid )
-                    injector->child_pid = (vmi_pid_t)info->regs->rax;
-
-                PRINT_DEBUG("[INJECTOR] PID %d: fork() returned %d, registers restored\n", info->proc_data.pid, (int)info->regs->rax);
-                drakvuf_keep_event_registers(injector->drakvuf, info);
-                copy_gprs(info->regs, &injector->saved_regs);
-                injector->parent_restored = true;
-                finish_if_done(injector);
-                return VMI_EVENT_RESPONSE_SET_REGISTERS;
-            }
-
-            /* In the child fork() returns with RDX set to 1, and the child has a single thread: this one */
-            bool is_child = info->proc_data.pid != injector->target_pid && info->proc_data.ppid == injector->target_pid &&
-                (injector->child_pid ? info->proc_data.pid == injector->child_pid : info->regs->rdx == 1);
-            if ( !is_child || injector->child_done )
-                return VMI_EVENT_RESPONSE_NONE;
-
-            if ( !injector->exec_issued )
-            {
-                /*
-                 * Refused only when another callback of this very event changed the new thread: it is tried again
-                 * at the child's next hit of this breakpoint, and until then the child runs the target's code.
-                 */
-                if ( !own_thread(injector, info, MACOS_THREAD_CHILD) )
-                    return VMI_EVENT_RESPONSE_NONE;
-
-                PRINT_DEBUG("[INJECTOR] PID %d: execve(%s)\n", info->proc_data.pid, injector->file);
-                injector->child_pid = info->proc_data.pid;
-                injector->exec_issued = true;
-                return issue_syscall(injector, info, MACOS_SYS_EXECVE, injector->path_addr, injector->argv_addr, injector->envp_addr);
-            }
-
-            /* Back from execve(): it failed. The child has nothing else to do. */
-            injector->error = (int)info->regs->rax;
-            injector->rc = INJECTOR_FAILED;
-            injector->child_done = true;
-            fprintf(stderr, "[INJECTOR] execve(%s) failed: errno %d\n", injector->file, injector->error);
-            event_response_t response = issue_syscall(injector, info, MACOS_SYS_EXIT, MACOS_EXIT_EXEC_FAILED, 0, 0);
-            finish_if_done(injector);
-            return response;
-        }
+                return forked_parent(injector, info);
+            return forked_child(injector, info);
 
         default:
             return VMI_EVENT_RESPONSE_NONE;
@@ -1056,147 +1081,87 @@ static void print_macos_injection_info(macos_injector_t* injector)
     g_free(escaped);
 }
 
-injector_status_t injector_start_app_on_macos(
-    drakvuf_t drakvuf,
-    vmi_pid_t pid,
-    uint32_t tid,
-    const char* file,
-    injection_method_t method,
-    output_format_t format,
-    const char* binary_path,
-    int args_count,
-    const char** args,
-    vmi_pid_t* injected_pid)
+/* A breakpoint of the injector in the kernel, at a virtual address; *trap stays NULL when it cannot be added */
+static bool add_kernel_breakpoint(macos_injector_t* injector, drakvuf_trap_t** trap, const char* name,
+    event_response_t (*cb)(drakvuf_t, drakvuf_trap_info_t*), addr_t addr)
 {
-    bool file_method = method == INJECT_METHOD_WRITE_FILE || method == INJECT_METHOD_READ_FILE;
-    FILE* host = NULL;
+    drakvuf_trap_t* new_trap = g_malloc0(sizeof(drakvuf_trap_t));
+    new_trap->type = BREAKPOINT;
+    new_trap->name = name;
+    new_trap->cb = cb;
+    new_trap->data = injector;
+    new_trap->breakpoint.lookup_type = LOOKUP_KERNEL;
+    new_trap->breakpoint.addr_type = ADDR_VA;
+    new_trap->breakpoint.addr = addr;
+    new_trap->ttl = UNLIMITED_TTL;
 
-    if ( (method != INJECT_METHOD_EXECPROC && !file_method) || !file )
+    if ( !drakvuf_add_trap(injector->drakvuf, new_trap) )
     {
-        fprintf(stderr, "The methods supported for macOS guests are execproc, writefile and readfile, with a guest path\n");
-        return INJECTOR_FAILED;
+        g_free(new_trap);
+        return false;
     }
 
-    if ( file_method )
-    {
-        if ( !binary_path || strlen(file) >= MACOS_FILE_PATH_MAX )
-        {
-            fprintf(stderr, "A host file is required, and a guest path shorter than %d characters\n", MACOS_FILE_PATH_MAX);
-            return INJECTOR_FAILED;
-        }
+    *trap = new_trap;
+    return true;
+}
 
-        host = fopen(binary_path, method == INJECT_METHOD_WRITE_FILE ? "rb" : "wb");
-        if ( !host )
-        {
-            fprintf(stderr, "Failed to open the host file %s\n", binary_path);
-            return INJECTOR_FAILED;
-        }
-    }
-
-    macos_injector_t* injector = g_malloc0(sizeof(macos_injector_t));
-    injector->method = method;
-    injector->host_file = binary_path;
-    injector->host = host;
-    injector->fd = -1;
-    injector->drakvuf = drakvuf;
-    injector->target_pid = pid;
-    injector->target_tid = tid;
-    injector->requested_tid = tid;
-    injector->file = file;
-    injector->args_count = args_count;
-    injector->args = args;
-    injector->format = format;
-    injector->step = MACOS_INJECT_WAIT_THREAD;
-    injector->rc = INJECTOR_FAILED;
-
+/* The traps every method needs: the system call entry point and the execve() handler */
+static bool add_injection_traps(macos_injector_t* injector)
+{
     reg_t lstar = 0;
     addr_t exec_handler = 0;
-    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(injector->drakvuf);
     bool have_lstar = VMI_SUCCESS == vmi_get_vcpureg(vmi, &lstar, MSR_LSTAR, 0);
-    drakvuf_release_vmi(drakvuf);
+    drakvuf_release_vmi(injector->drakvuf);
 
     /* execve() is a wrapper around __mac_execve() in the kernel */
-    if ( !have_lstar || !drakvuf_get_kernel_symbol_va(drakvuf, "__mac_execve", &exec_handler) )
+    if ( !have_lstar || !drakvuf_get_kernel_symbol_va(injector->drakvuf, "__mac_execve", &exec_handler) )
     {
         fprintf(stderr, "Failed to locate the system call entry point or the execve() handler\n");
-        if ( host )
-            fclose(host);
-        g_free(injector);
-        return INJECTOR_FAILED;
+        return false;
     }
 
-    injector->syscall_entry_trap = g_malloc0(sizeof(drakvuf_trap_t));
-    injector->syscall_entry_trap->type = BREAKPOINT;
-    injector->syscall_entry_trap->name = "macos_injector_syscall_entry";
-    injector->syscall_entry_trap->cb = syscall_entry_cb;
-    injector->syscall_entry_trap->data = injector;
-    injector->syscall_entry_trap->breakpoint.lookup_type = LOOKUP_KERNEL;
-    injector->syscall_entry_trap->breakpoint.addr_type = ADDR_VA;
-    injector->syscall_entry_trap->breakpoint.addr = lstar;
-    injector->syscall_entry_trap->ttl = UNLIMITED_TTL;
-
-    injector->exec_trap = g_malloc0(sizeof(drakvuf_trap_t));
-    injector->exec_trap->type = BREAKPOINT;
-    injector->exec_trap->name = "macos_injector_exec";
-    injector->exec_trap->cb = exec_cb;
-    injector->exec_trap->data = injector;
-    injector->exec_trap->breakpoint.lookup_type = LOOKUP_KERNEL;
-    injector->exec_trap->breakpoint.addr_type = ADDR_VA;
-    injector->exec_trap->breakpoint.addr = exec_handler;
-    injector->exec_trap->ttl = UNLIMITED_TTL;
-
-    if ( !drakvuf_add_trap(drakvuf, injector->exec_trap) )
+    if ( !add_kernel_breakpoint(injector, &injector->exec_trap, "macos_injector_exec", exec_cb, exec_handler) )
     {
         fprintf(stderr, "Failed to trap the execve() handler\n");
-        if ( host )
-            fclose(host);
-        g_free(injector->exec_trap);
-        g_free(injector->syscall_entry_trap);
-        g_free(injector);
-        return INJECTOR_FAILED;
+        return false;
     }
 
-    if ( !drakvuf_add_trap(drakvuf, injector->syscall_entry_trap) )
+    if ( !add_kernel_breakpoint(injector, &injector->syscall_entry_trap, "macos_injector_syscall_entry", syscall_entry_cb, lstar) )
     {
         fprintf(stderr, "Failed to trap the system call entry point\n");
-        if ( host )
-            fclose(host);
-        g_free(injector->syscall_entry_trap);
         remove_trap(injector, &injector->exec_trap);
-        g_free(injector);
-        return INJECTOR_FAILED;
+        return false;
     }
 
-    /* Waking an idle target is optional: without these symbols the injector just waits */
+    return true;
+}
+
+/* Waking an idle target is optional: without these symbols the injector just waits */
+static void add_wake_trap(macos_injector_t* injector)
+{
+    drakvuf_t drakvuf = injector->drakvuf;
     addr_t wake_handler = 0;
+
     if ( drakvuf_get_kernel_symbol_va(drakvuf, "thread_abort_safely", &injector->wake_function) &&
         drakvuf_get_kernel_symbol_va(drakvuf, "ipc_mqueue_receive_continue", &injector->receive_continuation[0]) &&
         drakvuf_get_kernel_symbol_va(drakvuf, "mach_msg2_trap", &wake_handler) )
-    {
-        injector->wake_trap = g_malloc0(sizeof(drakvuf_trap_t));
-        injector->wake_trap->type = BREAKPOINT;
-        injector->wake_trap->name = "macos_injector_wake";
-        injector->wake_trap->cb = wake_cb;
-        injector->wake_trap->data = injector;
-        injector->wake_trap->breakpoint.lookup_type = LOOKUP_KERNEL;
-        injector->wake_trap->breakpoint.addr_type = ADDR_VA;
-        injector->wake_trap->breakpoint.addr = wake_handler;
-        injector->wake_trap->ttl = UNLIMITED_TTL;
+        add_kernel_breakpoint(injector, &injector->wake_trap, "macos_injector_wake", wake_cb, wake_handler);
 
-        if ( !drakvuf_add_trap(drakvuf, injector->wake_trap) )
-        {
-            g_free(injector->wake_trap);
-            injector->wake_trap = NULL;
-        }
-    }
     /* The older trap, mach_msg_overwrite_trap(), has a continuation of its own */
     if ( !drakvuf_get_kernel_symbol_va(drakvuf, "mach_msg_receive_continue", &injector->receive_continuation[1]) )
         injector->receive_continuation[1] = 0;
     injector->wake_deadline = g_get_monotonic_time() + MACOS_IDLE_SECONDS * G_USEC_PER_SEC;
+}
+
+/* Runs the guest until the injection is over, then gives back everything it took */
+static void run_injection(macos_injector_t* injector)
+{
+    drakvuf_t drakvuf = injector->drakvuf;
 
     if ( !drakvuf_is_interrupted(drakvuf) )
     {
-        PRINT_DEBUG("[INJECTOR] Waiting for a system call of PID %d\n", pid);
+        PRINT_DEBUG("[INJECTOR] Waiting for a system call of PID %d\n", injector->target_pid);
         drakvuf_loop(drakvuf, is_interrupted, NULL);
     }
 
@@ -1222,8 +1187,79 @@ injector_status_t injector_start_app_on_macos(
     remove_trap(injector, &injector->exec_trap);
     remove_trap(injector, &injector->exec_ret_trap);
     remove_trap(injector, &injector->wake_trap);
+}
 
-    print_macos_injection_info(injector);
+/* writefile reads the host file, readfile writes it. Returns false when the arguments do not do. */
+static bool open_host_file(const char* file, injection_method_t method, const char* binary_path, FILE** host)
+{
+    bool file_method = method == INJECT_METHOD_WRITE_FILE || method == INJECT_METHOD_READ_FILE;
+
+    *host = NULL;
+
+    if ( (method != INJECT_METHOD_EXECPROC && !file_method) || !file )
+    {
+        fprintf(stderr, "The methods supported for macOS guests are execproc, writefile and readfile, with a guest path\n");
+        return false;
+    }
+
+    if ( !file_method )
+        return true;
+
+    if ( !binary_path || strlen(file) >= MACOS_FILE_PATH_MAX )
+    {
+        fprintf(stderr, "A host file is required, and a guest path shorter than %d characters\n", MACOS_FILE_PATH_MAX);
+        return false;
+    }
+
+    *host = fopen(binary_path, method == INJECT_METHOD_WRITE_FILE ? "rb" : "wb");
+    if ( !*host )
+    {
+        fprintf(stderr, "Failed to open the host file %s\n", binary_path);
+        return false;
+    }
+
+    return true;
+}
+
+injector_status_t injector_start_app_on_macos(
+    drakvuf_t drakvuf,
+    vmi_pid_t pid,
+    uint32_t tid,
+    const char* file,
+    injection_method_t method,
+    output_format_t format,
+    const char* binary_path,
+    int args_count,
+    const char** args,
+    vmi_pid_t* injected_pid)
+{
+    FILE* host = NULL;
+
+    if ( !open_host_file(file, method, binary_path, &host) )
+        return INJECTOR_FAILED;
+
+    macos_injector_t* injector = g_malloc0(sizeof(macos_injector_t));
+    injector->method = method;
+    injector->host_file = binary_path;
+    injector->host = host;
+    injector->fd = -1;
+    injector->drakvuf = drakvuf;
+    injector->target_pid = pid;
+    injector->target_tid = tid;
+    injector->requested_tid = tid;
+    injector->file = file;
+    injector->args_count = args_count;
+    injector->args = args;
+    injector->format = format;
+    injector->step = MACOS_INJECT_WAIT_THREAD;
+    injector->rc = INJECTOR_FAILED;
+
+    if ( add_injection_traps(injector) )
+    {
+        add_wake_trap(injector);
+        run_injection(injector);
+        print_macos_injection_info(injector);
+    }
 
     injector_status_t rc = injector->rc;
     if ( injected_pid )
