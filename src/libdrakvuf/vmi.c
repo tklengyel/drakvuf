@@ -503,8 +503,8 @@ static event_response_t _post_mem_cb(drakvuf_t drakvuf, vmi_event_t* event)
     struct memcb_pass* pass = (struct memcb_pass*)event->data;
 
     flush_vmi(drakvuf);
-    if (event->vcpu_id < MAX_DRAKVUF_VCPU)
-        drakvuf->page_fault_pending[event->vcpu_id] = false;
+    /* A singlestep event: only registered for vCPUs below MAX_DRAKVUF_VCPU (init_vmi) */
+    drakvuf->page_fault_pending[event->vcpu_id] = false;
 
     /*
      * The trap may have been removed since in another callback,
@@ -2417,7 +2417,15 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     }
     PRINT_DEBUG("init_vmi: initializing vmi done\n");
 
-    drakvuf->vcpus = vmi_get_num_vcpus(drakvuf->vmi);
+    /* The per-vCPU state (singlestep events, registers, page faults) is sized for MAX_DRAKVUF_VCPU vCPUs.
+     * Set drakvuf->vcpus only once the count fits: close_vmi walks step_event up to it. */
+    unsigned int vcpus = vmi_get_num_vcpus(drakvuf->vmi);
+    if (vcpus > MAX_DRAKVUF_VCPU)
+    {
+        fprintf(stderr, "The domain has %u vCPUs, DRAKVUF supports at most %u\n", vcpus, MAX_DRAKVUF_VCPU);
+        return 0;
+    }
+    drakvuf->vcpus = vcpus;
     drakvuf->init_memsize = xen_get_maxmemkb(drakvuf->xen, drakvuf->domID);
 
     drakvuf->max_gpfn = vmi_get_max_physical_address(drakvuf->vmi) >> XC_PAGE_SHIFT;
@@ -2443,7 +2451,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
      * Setup singlestep event handlers but don't turn on MTF.
      * Max MAX_DRAKVUF_VCPU CPUs!
      */
-    for (i = 0; i < drakvuf->vcpus && i < MAX_DRAKVUF_VCPU; i++)
+    for (i = 0; i < vcpus; i++)
     {
         drakvuf->step_event[i] = (vmi_event_t*)g_try_malloc0(sizeof(vmi_event_t));
         if ( !drakvuf->step_event[i] )
