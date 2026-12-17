@@ -531,7 +531,7 @@ static unicode_string_t* win_get_process_full_name(drakvuf_t drakvuf, addr_t epr
         addr_t section_object = 0;
         if ( vmi_read_addr_va(drakvuf->vmi,
                 eprocess_base + drakvuf->offsets[EPROCESS_SECTIONOBJECT],
-                0, &image_file_name_addr) == VMI_SUCCESS)
+                0, &section_object) == VMI_SUCCESS && section_object)
         {
             addr_t control_area = 0;
             bool is_win7_win8 = vmi_get_winver( drakvuf->vmi ) <= VMI_OS_WINDOWS_8;
@@ -540,18 +540,16 @@ static unicode_string_t* win_get_process_full_name(drakvuf_t drakvuf, addr_t epr
                 addr_t segment = 0;
                 if ( vmi_read_addr_va(drakvuf->vmi,
                         section_object + drakvuf->offsets[SECTIONOBJECT_SEGMENT],
-                        0, &segment) == VMI_SUCCESS)
-                {
+                        0, &segment) != VMI_SUCCESS ||
                     vmi_read_addr_va(drakvuf->vmi,
                         segment + drakvuf->offsets[SEGMENT_CONTROLAREA],
-                        0, &control_area);
-                }
+                        0, &control_area) != VMI_SUCCESS)
+                    control_area = 0;
             }
-            else
-            {
-                vmi_read_addr_va(drakvuf->vmi,
-                    section_object + drakvuf->offsets[SECTION_CONTROLAREA], 0, &control_area);
-            }
+            else if ( vmi_read_addr_va(drakvuf->vmi,
+                    section_object + drakvuf->offsets[SECTION_CONTROLAREA],
+                    0, &control_area) != VMI_SUCCESS)
+                control_area = 0;
 
             if (control_area)
                 return drakvuf_read_unicode_va(drakvuf, win_get_file_name_ptr_from_controlarea(drakvuf, control_area), 0);
