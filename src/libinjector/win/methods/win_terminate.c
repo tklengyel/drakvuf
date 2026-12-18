@@ -98,6 +98,7 @@ event_response_t handle_win_terminate(drakvuf_t drakvuf, drakvuf_trap_info_t* in
                 return cleanup(drakvuf, info);
 
             PRINT_DEBUG("Process %d terminated successfully!\n", injector->terminate_pid);
+            injector->rc = INJECTOR_SUCCEEDED;
 
             drakvuf_remove_trap(drakvuf, info->trap, NULL);
             drakvuf_interrupt(drakvuf, SIGINT);
