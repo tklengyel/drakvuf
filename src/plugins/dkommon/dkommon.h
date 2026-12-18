@@ -109,6 +109,7 @@
 
 #include <string>
 #include <set>
+#include <memory>
 
 struct dkommon_config
 {
@@ -119,7 +120,7 @@ class dkommon: public pluginex
 {
 public:
     const output_format_t format;
-    size_t* offsets;
+    std::unique_ptr<size_t[]> offsets;
     uint16_t winver;
 
     std::set<vmi_pid_t> live_processes;
@@ -136,7 +137,6 @@ public:
     dkommon(drakvuf_t drakvuf, const dkommon_config* config, output_format_t output);
     dkommon(const dkommon&) = delete;
     dkommon& operator=(const dkommon&) = delete;
-    ~dkommon();
     bool stop_impl() override;
     bool find_services_db(vmi_instance_t vmi);
     std::set<addr_t> enumerate_services(vmi_instance_t vmi);

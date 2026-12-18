@@ -1116,6 +1116,7 @@ int drakvuf_event_fd_remove(drakvuf_t drakvuf, int fd)
         {
             PRINT_DEBUG("found match at index=%d\n", i);
             drakvuf->event_fd_info = g_slist_remove(drakvuf->event_fd_info, fd_info);
+            g_free(fd_info);
 
             drakvuf->event_fd_cnt = g_slist_length(drakvuf->event_fd_info);
             PRINT_DEBUG("regenerating event_fds and fd_info_lookup...\n");
@@ -1138,6 +1139,8 @@ int drakvuf_event_fd_add(drakvuf_t drakvuf, int fd, event_cb_t event_cb, void* d
 
     /* add new fd_info */
     fd_info_t new_fd_info = (fd_info_t) g_try_malloc0(sizeof(struct fd_info));
+    if (!new_fd_info)
+        return 0;
     new_fd_info->fd = fd;
     new_fd_info->event_cb = event_cb;
     new_fd_info->data = data;

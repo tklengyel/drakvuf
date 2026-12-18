@@ -503,9 +503,9 @@ static void register_driver_trap(dkommon* plugin, breakpoint_in_system_process_s
 }
 
 dkommon::dkommon(drakvuf_t drakvuf, const dkommon_config* config, output_format_t output)
-    : pluginex(drakvuf, output), format(output), offsets(new size_t[__OFFSET_MAX]), srv_pid(0), srv_module_base(0)
+    : pluginex(drakvuf, output), format(output), offsets(std::make_unique<size_t[]>(__OFFSET_MAX)), srv_pid(0), srv_module_base(0)
 {
-    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, __OFFSET_MAX, offsets))
+    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, __OFFSET_MAX, offsets.get()))
         throw -1;
 
     drakvuf_enumerate_processes(drakvuf, process_visitor, static_cast<void*>(this));
@@ -580,11 +580,6 @@ dkommon::dkommon(drakvuf_t drakvuf, const dkommon_config* config, output_format_
         }
         loaded_services = enumerate_services(vmi);
     }
-}
-
-dkommon::~dkommon()
-{
-    delete[] offsets;
 }
 
 bool dkommon::stop_impl()
