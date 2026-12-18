@@ -207,7 +207,11 @@ addr_t find_syscall(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t vdso)
     if (syscall_substring_address && (vdso + (syscall_substring_address - vdso_memory)) == skip_addr)
     {
         PRINT_DEBUG("Skip syscall offset, as it overlaps with current trap\n");
-        syscall_substring_address = memmem(syscall_substring_address + 1, size, (void*)syscall, 2);
+        size_t offset = (size_t)((uint8_t*)syscall_substring_address - (uint8_t*)vdso_memory) + 1;
+        if (size > offset)
+            syscall_substring_address = memmem((uint8_t*)vdso_memory + offset, size - offset, (void*)syscall, 2);
+        else
+            syscall_substring_address = NULL;
     }
     int syscall_offset = 0;
     if (!syscall_substring_address)
