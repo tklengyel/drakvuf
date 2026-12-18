@@ -1588,6 +1588,33 @@ static void breakpoint_release_pa_entry(drakvuf_t drakvuf, struct wrapper* conta
     }
 }
 
+/*
+ * Disarm the memtrap of the last subscriber on a gfn: undo the altp2m page
+ * access restriction and mark the gfn as no longer actively trapped. When the
+ * domain is gone or the altp2m update fails the page simply stays trapped; the
+ * caller still drops the wrapper either way (see remove_trap()).
+ */
+static void disarm_memtrap(drakvuf_t drakvuf, struct wrapper* container)
+{
+    vmi_instance_t vmi = drakvuf->vmi;
+
+    if ( drakvuf->domain_gone || VMI_SUCCESS == vmi_slat_change_gfn(vmi, drakvuf->altp2m_idx, container->memaccess.gfn, ~(addr_t)0))
+    {
+        PRINT_DEBUG("Removed memtrap for GFN 0x%lx in altp2m view %u\n",
+            container->memaccess.gfn, drakvuf->altp2m_idx);
+
+        struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
+                GSIZE_TO_POINTER(container->memaccess.gfn));
+        if ( remapped_gfn )
+            remapped_gfn->active = 0;
+    }
+    else
+    {
+        PRINT_DEBUG("Failed to disarm memtrap for GFN 0x%lx in altp2m view %u\n",
+            container->memaccess.gfn, drakvuf->altp2m_idx);
+    }
+}
+
 void remove_trap(drakvuf_t drakvuf,
     const drakvuf_trap_t* trap)
 {
@@ -1637,19 +1664,18 @@ void remove_trap(drakvuf_t drakvuf,
 
             if (!container->traps)
             {
-                if ( drakvuf->domain_gone || VMI_SUCCESS == vmi_slat_change_gfn(vmi, drakvuf->altp2m_idx, container->memaccess.gfn, ~(addr_t)0))
-                {
-                    PRINT_DEBUG("Removed memtrap for GFN 0x%lx in altp2m view %u\n",
-                        container->memaccess.gfn, drakvuf->altp2m_idx);
+                disarm_memtrap(drakvuf, container);
 
-                    struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
-                            GSIZE_TO_POINTER(container->memaccess.gfn));
-                    if ( remapped_gfn )
-                        remapped_gfn->active = 0;
+                /*
+                 * Drop the wrapper whichever way the disarm went: keeping it registered with an
+                 * empty trap list orphans it (the trap lookup no longer finds it, and a later trap
+                 * on the same gfn would dereference its empty list). Removing the gfn entry frees
+                 * the wrapper through the table's value destructor. When the disarm failed the page
+                 * stays trapped in the altp2m view; such events are ignored by the pre-mem callback
+                 * since no wrapper is registered for them anymore.
+                 */
+                g_hash_table_remove(drakvuf->memaccess_lookup_gfn, GSIZE_TO_POINTER(container->memaccess.gfn));
 
-                    g_hash_table_remove(drakvuf->memaccess_lookup_gfn, GSIZE_TO_POINTER(container->memaccess.gfn));
-
-                }
                 return;
             }
 
