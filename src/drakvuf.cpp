@@ -320,7 +320,7 @@ void drakvuf_c::toggle_context_interception(GSList* processes)
         {
             tokens = g_strsplit(process_arg, ":", -1);
             name = tokens[0];
-            char* pid_str = tokens[1];
+            char* pid_str = tokens[0] != NULL ? tokens[1] : NULL;
             strictness = (pid_str == NULL ? MATCH_NAME:MATCH_PID_NAME);
 
             if (pid_str)
