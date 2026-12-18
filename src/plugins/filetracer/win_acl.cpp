@@ -102,6 +102,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <climits>
 #include <iomanip>
 #include <map>
 #include <memory>
@@ -464,7 +465,7 @@ std::string parse_sid(const uint8_t buffer[], uint64_t buffer_size)
     for (uint64_t i = 0; i != sizeof(SID_IDENTIFIER_AUTHORITY); ++i)
     {
         uint64_t idx = sizeof(SID_IDENTIFIER_AUTHORITY) - 1 - i;
-        uint64_t offset = i * sizeof(uint8_t);
+        uint64_t offset = i * CHAR_BIT;
         id_auth += ((uint64_t)sid->IdentifierAuthority[idx]) << offset;
     }
 
@@ -515,18 +516,18 @@ string read_acl(vmi_instance_t vmi, access_context_t* ctx, size_t* offsets, stri
 
     const addr_t pacl = ctx->addr;
 
-    size_t ace_count = 0;
+    uint16_t ace_count = 0;
     ctx->addr = pacl + offsets[_ACL_AceCount];
-    if ( VMI_SUCCESS != vmi_read_8(vmi, ctx, reinterpret_cast<uint8_t*>(&ace_count)) || 0 == ace_count)
+    if ( VMI_SUCCESS != vmi_read_16(vmi, ctx, &ace_count) || 0 == ace_count)
         return std::string();
 
     const size_t ACL_SIZE = 8;
-    uint8_t acl_size = 0;
+    uint16_t acl_size = 0;
     ctx->addr = pacl + offsets[_ACL_AclSize];
-    if ( VMI_SUCCESS != vmi_read_8(vmi, ctx, &acl_size) || ACL_SIZE >= acl_size )
+    if ( VMI_SUCCESS != vmi_read_16(vmi, ctx, &acl_size) || ACL_SIZE >= acl_size )
         return std::string();
 
-    const uint8_t aces_size = acl_size - ACL_SIZE;
+    const uint16_t aces_size = acl_size - ACL_SIZE;
     std::unique_ptr<uint8_t[]> aces(new uint8_t[aces_size] {0});
     auto ace_ptr = aces.get();
     ctx->addr = pacl + ACL_SIZE;
