@@ -190,6 +190,8 @@ struct injector
     x86_registers_t x86_saved_regs;
 
     drakvuf_trap_t bp;
+    // True while &injector->bp is registered as a drakvuf trap; free_injector() unregisters it if still set
+    bool bp_registered;
     GSList* memtraps;
 
     // The hijacked thread is registered in drakvuf's injection table (drakvuf_insert_exclusive_injection)

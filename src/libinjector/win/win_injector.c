@@ -141,7 +141,11 @@ static bool setup_int3_trap(injector_t injector, drakvuf_trap_info_t* info, addr
     injector->bp.ttl = UNLIMITED_TTL;
     injector->bp.ah_cb = NULL;
 
-    return drakvuf_add_trap(injector->drakvuf, &injector->bp);
+    if (!drakvuf_add_trap(injector->drakvuf, &injector->bp))
+        return false;
+
+    injector->bp_registered = true;
+    return true;
 }
 
 /*
@@ -172,6 +176,7 @@ static void injector_step_failed(drakvuf_t drakvuf, injector_t injector)
 {
     injector->rc = INJECTOR_FAILED;
     drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    injector->bp_registered = false;
     drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
 }
 
@@ -598,6 +603,7 @@ static bool inject(drakvuf_t drakvuf, injector_t injector)
     free_memtraps(injector);
     remove_createproc_wait_trap(injector);
     drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    injector->bp_registered = false;
 
     drakvuf_remove_trap(drakvuf, &trap, NULL);
     drakvuf_remove_trap(drakvuf, &trap_crashreporter, NULL);

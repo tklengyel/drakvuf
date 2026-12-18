@@ -259,6 +259,14 @@ void free_injector(injector_t injector)
     free_memtraps(injector);
     remove_createproc_wait_trap(injector);
 
+    if (injector->bp_registered)
+    {
+        // The embedded bp trap can still be registered when an injection ends via timeout or error:
+        // unregister it here, otherwise drakvuf would later dereference the freed injector
+        drakvuf_remove_trap(injector->drakvuf, &injector->bp, NULL);
+        injector->bp_registered = false;
+    }
+
     vmi_free_unicode_str(injector->target_file_us);
     vmi_free_unicode_str(injector->cwd_us);
     vmi_free_unicode_str(injector->shellexec_verb_us);
