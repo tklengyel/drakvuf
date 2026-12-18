@@ -731,8 +731,19 @@ static bool prepare_mdmp_header(drakvuf_t drakvuf, drakvuf_trap_info_t* info, pr
 
     unicode_string_t* csdversion_us = drakvuf_get_process_csdversion(drakvuf, info->attached_proc_data.base_addr);
     std::wstring csdversion;
-    if (csdversion_us)
-        csdversion = std::wstring(csdversion_us->contents[0], csdversion_us->contents[csdversion_us->length]);
+    if (csdversion_us && csdversion_us->contents)
+    {
+        // contents holds UTF-8 encoded characters, convert them to wide characters
+        guint32* ucs4 = g_utf8_to_ucs4(reinterpret_cast<const char*>(csdversion_us->contents),
+                static_cast<glong>(csdversion_us->length), nullptr, nullptr, nullptr);
+        if (ucs4)
+        {
+            for (const guint32* c = ucs4; *c != 0; ++c)
+                csdversion.push_back(static_cast<wchar_t>(*c));
+            g_free(ucs4);
+        }
+    }
+    vmi_free_unicode_str(csdversion_us);
 
     vector<struct mdmp_memory_descriptor64> memory_ranges;
     for (auto vad: ctx->vads)
