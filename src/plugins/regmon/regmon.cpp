@@ -279,6 +279,38 @@ event_response_t regmon::log_reg_objattr(drakvuf_t drakvuf, drakvuf_trap_info_t*
     return 0;
 }
 
+static void append_multi_sz_strings( std::ostringstream& rs, drakvuf_t drakvuf, access_context_t* ctx,
+    addr_t data_addr, std::vector<uint8_t> const& data_bytes )
+{
+    ctx->addr = data_addr;
+
+    uint16_t value_word;
+    for (size_t i = 0 ; i + sizeof(value_word) <= data_bytes.size() ; i += 2)
+    {
+        memcpy(&value_word, &data_bytes[i], sizeof(value_word));
+
+        if (value_word == 0)
+        {
+            // Read current wchar string
+            unicode_string_t* us = drakvuf_read_wchar_string(drakvuf, ctx);
+            if (us)
+            {
+                rs << "'" << us->contents << "',";
+                vmi_free_unicode_str(us);
+            }
+            ctx->addr = data_addr + i + 2;
+        }
+
+        if (data_bytes.size() - i >= 4)
+        {
+            uint32_t value_dword;
+            memcpy(&value_dword, &data_bytes[i], sizeof(value_dword));
+            if ((value_dword == 0) && ((i + 4) >= data_bytes.size()))
+                break;
+        }
+    }
+}
+
 unicode_string_t* regmon::get_data_as_string( drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     uint32_t type, addr_t data_addr, size_t data_size )
 {
@@ -306,32 +338,7 @@ unicode_string_t* regmon::get_data_as_string( drakvuf_t drakvuf, drakvuf_trap_in
 
     if (type == REG_MULTI_SZ) // double-zero terminated Unicode strings array
     {
-        ctx.addr = data_addr;
-        for (size_t i = 0 ; i < data_bytes.size() ; i += 2)
-        {
-            uint16_t value_word;
-            memcpy(&value_word, &data_bytes[i], sizeof(value_word));
-
-            if (value_word == 0)
-            {
-                // Read current wchar string
-                unicode_string_t* us = drakvuf_read_wchar_string(drakvuf, &ctx);
-                if (us)
-                {
-                    rs << "'" << us->contents << "',";
-                    vmi_free_unicode_str(us);
-                }
-                ctx.addr = data_addr + i + 2;
-            }
-
-            if (data_bytes.size() - i >= 4)
-            {
-                uint32_t value_dword;
-                memcpy(&value_dword, &data_bytes[i], sizeof(value_dword));
-                if ((value_dword == 0) && ((i + 4) >= data_bytes.size()))
-                    break;
-            }
-        }
+        append_multi_sz_strings(rs, drakvuf, &ctx, data_addr, data_bytes);
     }
     else
     {
