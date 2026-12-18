@@ -161,22 +161,70 @@ public:
         return true;
     }
 
+    // RFC 8259 string escaping; header-only so standalone consumers
+    // (output_format/check) need no libdrakvuf symbols.
+    static bool print_json_string(std::ostream& os, const std::string& value)
+    {
+        char const* const hexdig = "0123456789abcdef";
+        const char* p = value.data();
+        const size_t n = value.size();
+        size_t start = 0;
+        os << '"';
+        for (size_t i = 0; i < n; i++)
+        {
+            unsigned char c = p[i];
+            if (c >= ' ' && c != '"' && c != '\\')
+                continue;
+            if (start < i)
+                os.write(p + start, i - start);
+            switch (c)
+            {
+                case '"':
+                    os.write("\\\"", 2);
+                    break;
+                case '\\':
+                    os.write("\\\\", 2);
+                    break;
+                case '\b':
+                    os.write("\\b", 2);
+                    break;
+                case '\f':
+                    os.write("\\f", 2);
+                    break;
+                case '\n':
+                    os.write("\\n", 2);
+                    break;
+                case '\r':
+                    os.write("\\r", 2);
+                    break;
+                case '\t':
+                    os.write("\\t", 2);
+                    break;
+                default:
+                {
+                    char esc[6] = {'\\', 'u', '0', '0', hexdig[c >> 4], hexdig[c & 0xF]};
+                    os.write(esc, 6);
+                    break;
+                }
+            }
+            start = i + 1;
+        }
+        if (start < n)
+            os.write(p + start, n - start);
+        os << '"';
+        return true;
+    }
+
     template <class Tv = T>
     static bool print(std::ostream& os, const fmt::Qstr<Tv>& data, char)
     {
-        gchar* escaped = drakvuf_escape_str(data.value.c_str());
-        os << escaped;
-        g_free(escaped);
-        return true;
+        return print_json_string(os, data.value);
     }
 
     template <class Tv = T>
     static bool print(std::ostream& os, const fmt::Estr<Tv>& data, char)
     {
-        gchar* escaped = drakvuf_escape_str(data.value.c_str());
-        os << escaped;
-        g_free(escaped);
-        return true;
+        return print_json_string(os, data.value);
     }
 
     template <class Tv = T>
