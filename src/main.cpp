@@ -499,7 +499,8 @@ static int run(int argc, char** argv)
     bool terminate = false;
     int termination_timeout = 20;
     bool context_based_interception = false;
-    GSList* context_processes = NULL;
+    /* Frees the --context-process GSList on every exit path out of run() */
+    std::unique_ptr<GSList, decltype(&g_slist_free)> context_processes(nullptr, &g_slist_free);
     bool procdump_on_finish = true;
     bool libdrakvuf_get_userid = true;
     std::set<uint64_t> ignored_processes;
@@ -736,7 +737,7 @@ static int run(int argc, char** argv)
                 context_based_interception = true;
                 break;
             case opt_context_interception_processes:
-                context_processes = g_slist_prepend(context_processes, optarg);
+                context_processes.reset(g_slist_prepend(context_processes.get(), optarg));
                 break;
             case opt_termination_timeout:
                 termination_timeout = atoi(optarg);
@@ -1273,7 +1274,7 @@ static int run(int argc, char** argv)
     PRINT_DEBUG("Enabling context based interception.\n");
 
     if (context_based_interception)
-        drakvuf->toggle_context_interception(context_processes);
+        drakvuf->toggle_context_interception(context_processes.get());
 
     PRINT_DEBUG("Beginning DRAKVUF main loop\n");
 
