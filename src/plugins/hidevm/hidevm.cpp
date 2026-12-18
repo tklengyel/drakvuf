@@ -807,43 +807,54 @@ static void install_win10_or_win11_execquery_hooks(drakvuf_t drakvuf, wanted_hoo
     wanted_hooks.add_hook("SysWOW64\\wbem\\fastprox.dll", "IWbemServices::ExecQueryAsync", e->offset_async_x32, log, IWbemServices__ExecQuery_args());
 }
 
+static void advance_guest_boot_time(drakvuf_t drakvuf, uint64_t delay)
+{
+    vmi_lock_guard vmi(drakvuf);
+    // KUSER_SHARED_DATA's well-known VA on x64 is 0xFFFFF78000000000
+    // (was missing a trailing zero here, off by a factor of 16, which
+    // made vmi_translate_kv2p fail/return the wrong physical address).
+    addr_t kuser = vmi_get_address_width(vmi) == 8 ? 0xFFFFF78000000000 : 0xFFDF0000;
+    addr_t pkuser;
+    if (VMI_SUCCESS != vmi_translate_kv2p(vmi, kuser, &pkuser))
+    {
+        PRINT_DEBUG("[HIDEVM] Failed to translate KUSER_SHARED_DATA to physical\n");
+        return;
+    }
+
+    // Get TickCountMultiplier
+    uint32_t multiplier = 0, ticks = 0;
+    if (VMI_SUCCESS != vmi_read_32_pa(vmi, pkuser + 0x04,  &multiplier) ||
+        VMI_SUCCESS != vmi_read_32_pa(vmi, pkuser + 0x320, &ticks))
+    {
+        PRINT_DEBUG("[HIDEVM] Failed to read KUSER_SHARED_DATA\n");
+        return;
+    }
+
+    if (!multiplier)
+    {
+        // TickCountMultiplier of 0 would divide by zero below.
+        PRINT_DEBUG("[HIDEVM] KUSER_SHARED_DATA.TickCountMultiplier is 0, boot time not advanced\n");
+        return;
+    }
+
+    // Convert delay from seconds to ms and to cycles; 128-bit
+    // arithmetic keeps large --hidevm-delay values from overflowing.
+    const __uint128_t delay_cycles = (static_cast<__uint128_t>(delay) * 1000) << 32;
+    ticks += static_cast<uint32_t>(static_cast<uint64_t>((delay_cycles / multiplier) >> 8));
+    ACCESS_CONTEXT(ticks_ctx, .translate_mechanism = VMI_TM_NONE, .addr = pkuser + 0x320);
+    // Not in a trap callback (startup): no callback info
+    if (DRAKVUF_MUTATE_OK != drakvuf_write(drakvuf, nullptr, &ticks_ctx, sizeof(ticks), &ticks))
+    {
+        PRINT_DEBUG("[HIDEVM] Failed to write KUSER_SHARED_DATA\n");
+    }
+}
+
 hidevm::hidevm(drakvuf_t drakvuf, const hidevm_config* config, output_format_t output): pluginex(drakvuf, output), drakvuf(drakvuf), format(output)
 {
     // Advance boot time
     if (config->delay)
     {
-        vmi_lock_guard vmi(drakvuf);
-        // KUSER_SHARED_DATA's well-known VA on x64 is 0xFFFFF78000000000
-        // (was missing a trailing zero here, off by a factor of 16, which
-        // made vmi_translate_kv2p fail/return the wrong physical address).
-        addr_t kuser = vmi_get_address_width(vmi) == 8 ? 0xFFFFF78000000000 : 0xFFDF0000;
-        addr_t pkuser;
-        if (VMI_SUCCESS != vmi_translate_kv2p(vmi, kuser, &pkuser))
-        {
-            PRINT_DEBUG("[HIDEVM] Failed to translate KUSER_SHARED_DATA to physical\n");
-        }
-        else
-        {
-            // Get TickCountMultiplier
-            uint32_t multiplier = 0, ticks = 0;
-            if (VMI_SUCCESS != vmi_read_32_pa(vmi, pkuser + 0x04,  &multiplier) ||
-                VMI_SUCCESS != vmi_read_32_pa(vmi, pkuser + 0x320, &ticks))
-            {
-                PRINT_DEBUG("[HIDEVM] Failed to read KUSER_SHARED_DATA\n");
-            }
-            else
-            {
-                // Convert delay from seconds to ms and to cicles
-                uint64_t delay = (config->delay * 1000) << 32;
-                ticks += static_cast<uint32_t>((delay / static_cast<uint64_t>(multiplier)) >> 8);
-                ACCESS_CONTEXT(ticks_ctx, .translate_mechanism = VMI_TM_NONE, .addr = pkuser + 0x320);
-                // Not in a trap callback (startup): no callback info
-                if (DRAKVUF_MUTATE_OK != drakvuf_write(drakvuf, nullptr, &ticks_ctx, sizeof(ticks), &ticks))
-                {
-                    PRINT_DEBUG("[HIDEVM] Failed to write KUSER_SHARED_DATA\n");
-                }
-            }
-        }
+        advance_guest_boot_time(drakvuf, config->delay);
     }
     if (!drakvuf_get_kernel_struct_member_rva(drakvuf, "_OBJECT_ATTRIBUTES", "Length", &this->objattr_length))
     {
