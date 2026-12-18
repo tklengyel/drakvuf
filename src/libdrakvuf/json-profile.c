@@ -217,8 +217,7 @@ symbols_t* json_get_symbols(json_object* json)
             if (!json_object_object_get_ex(json_object_iter_peek_value(&it), "address", &address))
             {
                 PRINT_DEBUG("No address found for %s section found\n", json_object_iter_peek_name(&it));
-                g_free(ret->symbols);
-                g_free(ret);
+                drakvuf_free_symbols(ret);
                 return NULL;
             }
 

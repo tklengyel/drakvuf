@@ -852,14 +852,18 @@ GHashTable* win_enum_threads(drakvuf_t drakvuf, addr_t process)
 
     addr_t list_head;
     if ( VMI_SUCCESS != vmi_read_addr_va(vmi, process + drakvuf->offsets[EPROCESS_LISTTHREADHEAD], 0, &list_head) )
-        return false;
+    {
+        g_hash_table_destroy(threads);
+        return NULL;
+    }
 
     addr_t current_list_entry = list_head;
     addr_t next_list_entry;
     if ( VMI_SUCCESS != vmi_read_addr_va(vmi, current_list_entry, 0, &next_list_entry) )
     {
         PRINT_DEBUG("Failed to read next pointer in loop at %"PRIx64"\n", current_list_entry);
-        return false;
+        g_hash_table_destroy(threads);
+        return NULL;
     }
 
     do
@@ -875,7 +879,8 @@ GHashTable* win_enum_threads(drakvuf_t drakvuf, addr_t process)
         if ( VMI_SUCCESS != vmi_read_addr_va(vmi, current_list_entry, 0, &next_list_entry) )
         {
             PRINT_DEBUG("Failed to read next pointer in loop at %"PRIx64"\n", current_list_entry);
-            return false;
+            g_hash_table_destroy(threads);
+            return NULL;
         }
     } while (next_list_entry != list_head);
 
