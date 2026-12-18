@@ -106,6 +106,7 @@
 
 
 #include "linux_syscalls.h"
+#include "linux_private.h"
 #include <sys/mman.h>
 
 bool init_syscalls(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -366,9 +367,25 @@ bool setup_execve_syscall(linux_injector_t injector, x86_registers_t* regs, cons
     return true;
 }
 
+static bool valid_read_response_length(uint64_t claimed_len)
+{
+    if (claimed_len > FILE_BUF_SIZE)
+    {
+        fprintf(stderr, "Read syscall returned too-large chunk: %lu bytes\n", (unsigned long)claimed_len);
+        return false;
+    }
+
+    return true;
+}
+
 bool call_read_syscall_cb(linux_injector_t injector, x86_registers_t* regs)
 {
     if (is_syscall_error(regs->rax, "Could not read chunk from guest"))
+        return false;
+
+    // the guest can claim to have read more bytes than our buffer was
+    // allocated for; reject such responses instead of trusting them later
+    if (!valid_read_response_length((uint64_t)regs->rax))
         return false;
 
     injector->buffer.len = regs->rax;
