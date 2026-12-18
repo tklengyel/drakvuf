@@ -166,6 +166,7 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
         g_free(data);
         loop = loop->next;
     }
+    g_slist_free(drakvuf->context_switch_intercept_processes);
     g_slist_free(drakvuf->event_fd_info);
 
     if (drakvuf->xen)
