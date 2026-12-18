@@ -744,6 +744,7 @@ static int run_template_injection(qmp_connection* qc, FILE* f,
     if (nr != 1)
     {
         fprintf(stderr, "[HIDSIM] [INJECTOR] Error reading first input event");
+        json_object_put(events);
         return 1;
     }
 
@@ -763,6 +764,7 @@ static int run_template_injection(qmp_connection* qc, FILE* f,
             if (reset_hid_injection(qc, f, &tv_old, &new_x, &new_y) != 0)
             {
                 fprintf(stderr, "[HIDSIM] [INJECTOR] Error resetting HID injection");
+                json_object_put(events);
                 return 1;
             }
             was_last = false;
@@ -773,6 +775,7 @@ static int run_template_injection(qmp_connection* qc, FILE* f,
         if (ferror(f)) /* Error happened on reading */
         {
             fprintf(stderr, "[HIDSIM] [INJECTOR] Error reading file");
+            json_object_put(events);
             return 1;
         }
 
@@ -827,6 +830,7 @@ static int run_template_injection(qmp_connection* qc, FILE* f,
             ie_cur = ie_next;
         }
     }
+    json_object_put(events);
     return 0;
 }
 
