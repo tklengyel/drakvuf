@@ -149,14 +149,14 @@ const wchar_t* BTN_TEXTS[] =
  */
 const wchar_t* IRRELEVANT_ATOM_CLASSES[] =
 {
-    L"ComboLBox" 	/* The class for the list box contained in a combo box. */
-    L"DDEMLEvent" 	/* The class for Dynamic Data Exchange Management Library (DDEML) events.*/
-    L"Message" 	/* The class for a message-only window.*/
-    L"#32768"   	/* The class for a menu.*/
-    L"#32769"  	/* The class for the desktop window.*/
-    L"#32770"  	/* The class for a dialog box.*/
-    L"#32771"  	/* The class for the task switch window.*/
-    L"#32772"  	/* The class for icon titles.*/
+    L"ComboLBox", 	/* The class for the list box contained in a combo box. */
+    L"DDEMLEvent", 	/* The class for Dynamic Data Exchange Management Library (DDEML) events.*/
+    L"Message", 	/* The class for a message-only window.*/
+    L"#32768",   	/* The class for a menu.*/
+    L"#32769",  	/* The class for the desktop window.*/
+    L"#32770",  	/* The class for a dialog box.*/
+    L"#32771",  	/* The class for the task switch window.*/
+    L"#32772",  	/* The class for icon titles.*/
     L"Shell",
     L"Shell_TrayWnd",
 };
