@@ -776,6 +776,7 @@ void linux_procdump::start_dump_process(vmi_pid_t pid, bool reason)
     if (begin_stop_at && timeout && g_get_real_time() / G_USEC_PER_SEC - begin_stop_at > timeout)
     {
         print_dump_failure(process_base, "Timeout");
+        g_free(proc_name);
         return;
     }
 
