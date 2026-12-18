@@ -273,8 +273,19 @@ static void prepend_path(drakvuf_t drakvuf, addr_t path, addr_t root, GString* b
         return;
     }
 
+    // Corrupted guest memory can form cyclic dentry->d_parent chains.
+    // Without these caps the walk would loop forever, repeatedly prepending
+    // to the GString until Dom0 runs out of memory.
+    unsigned int walk_budget = PATH_MAX;
+
     while (dentry != root_dentry || vfsmnt != root_mnt)
     {
+        if (!walk_budget-- || b->len >= (gsize)PATH_MAX)
+        {
+            PRINT_DEBUG("Aborted dentry walk: reached iteration limit or maximum path length\n");
+            return;
+        }
+
         addr_t mnt_mnt_root;
         ctx.addr = vfsmnt + drakvuf->offsets[VFSMOUNT_MNT_ROOT];
         if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &mnt_mnt_root))
