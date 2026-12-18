@@ -109,6 +109,28 @@
 static bool process_read_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint32_t* num_bytes);
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
+static event_response_t write_payload_to_memory(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    if (!info->regs->rax)
+    {
+        PRINT_DEBUG("Failed to allocate virtual memory!\n");
+        return cleanup(drakvuf, info);
+    }
+
+    PRINT_DEBUG("Writing to allocated virtual memory to allocate physical memory..\n");
+    injector->payload_addr = info->regs->rax;
+    PRINT_DEBUG("Payload is at: 0x%lx\n", injector->payload_addr);
+
+    if (!setup_memset_stack(injector, info->regs))
+    {
+        PRINT_DEBUG("Failed to setup memset stack for passing inputs!\n");
+        return cleanup(drakvuf, info);
+    }
+
+    info->regs->rip = injector->memset;
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
 event_response_t handle_readfile_x64(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     injector_t injector = info->trap->data;
@@ -133,19 +155,7 @@ event_response_t handle_readfile_x64(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
         }
         case STEP2: // write payload to virtual memory
         {
-            // any error checks?
-            PRINT_DEBUG("Writing to allocated virtual memory to allocate physical memory..\n");
-            injector->payload_addr = info->regs->rax;
-            PRINT_DEBUG("Payload is at: 0x%lx\n", injector->payload_addr);
-
-            if (!setup_memset_stack(injector, info->regs))
-            {
-                PRINT_DEBUG("Failed to setup memset stack for passing inputs!\n");
-                return cleanup(drakvuf, info);
-            }
-
-            info->regs->rip = injector->memset;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
+            return write_payload_to_memory(drakvuf, injector, info);
         }
         case STEP3: // expand env in memory
         {
@@ -197,7 +207,8 @@ event_response_t handle_readfile_x64(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
             if (!setup_read_file_stack(injector, info->regs))
             {
                 PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
-                return 0;
+                fclose(injector->host_file);
+                return cleanup(drakvuf, info);
             }
 
             info->regs->rip = injector->read_file;
@@ -305,9 +316,9 @@ static bool process_read_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint
 
     *num_bytes = *(uint32_t*)buf;
 
-    if (*num_bytes > FILE_BUF_SIZE)
+    if (*num_bytes > FILE_BUF_SIZE - FILE_BUF_RESERVED)
     {
-        *num_bytes = FILE_BUF_SIZE;
+        *num_bytes = FILE_BUF_SIZE - FILE_BUF_RESERVED;
         PRINT_DEBUG("Number of bytes read by ReadFile is greater than the buffer size, truncating.\n");
     }
 
