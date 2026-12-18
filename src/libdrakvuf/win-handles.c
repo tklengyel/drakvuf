@@ -185,6 +185,10 @@ static addr_t drakvuf_get_obj_by_handle_impl(drakvuf_t drakvuf, addr_t process, 
         }
     }
 
+    // Handle slots may be empty/free; OR'ing canonical high bits would yield a bogus non-zero address
+    if (!obj)
+        return 0;
+
     switch (vmi_get_winver(vmi))
     {
         case VMI_OS_WINDOWS_XP:     /* fall-through */
