@@ -198,7 +198,7 @@ bool linux_filetracer::get_dentry_info(drakvuf_t drakvuf, drakvuf_trap_info_t* i
         uint32_t flags;
         ctx.addr = inode + this->offsets[_INODE_I_FLAGS];
         if (VMI_SUCCESS == vmi_read_32(vmi, &ctx, &flags) && flags)
-            params->modes = parse_flags(flags, linux_inode_flags, this->m_output_format);
+            params->flags = parse_flags(flags, linux_inode_flags, this->m_output_format);
 
         uint32_t uid;
         ctx.addr = inode + this->offsets[_INODE_I_UID];
