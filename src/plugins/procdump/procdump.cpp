@@ -619,7 +619,10 @@ static event_response_t exallocatepool_cb(drakvuf_t drakvuf,
         ctx->plugin->pools[info->regs->rax] = POOL_USED;
 
         ctx->pool = info->regs->rax;
-        if (dump_next_vads(drakvuf, info, ctx) && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
+        // dump_next_vads -> complete_stage1 restores the registers through
+        // drakvuf_set_registers within this event: asking for another change
+        // here would be refused and drop the fresh stage-2 trap
+        if (dump_next_vads(drakvuf, info, ctx))
             return VMI_EVENT_RESPONSE_NONE;
     }
     else
@@ -970,19 +973,21 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     {
         plugin->traps = g_slist_prepend(plugin->traps, ctx->bp);
 
-        bool is_continue = false;
-
         if (ctx->pool)
-            is_continue = dump_next_vads(drakvuf, info, ctx);
-        else
         {
-            is_continue = inject_allocate_pool(drakvuf, info, ctx);
-            if (is_continue)
-                ctx->target_rsp = ctx->regs.rsp;
+            // dump_next_vads -> complete_stage1 restores the registers through
+            // drakvuf_set_registers within this event: asking for another change
+            // here would be refused and drop the fresh stage-2 trap
+            if (dump_next_vads(drakvuf, info, ctx))
+                return VMI_EVENT_RESPONSE_NONE;
         }
-
-        if (is_continue && DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
-            return VMI_EVENT_RESPONSE_NONE;
+        else if (inject_allocate_pool(drakvuf, info, ctx))
+        {
+            ctx->target_rsp = ctx->regs.rsp;
+            // The event's first register change starts the injected call
+            if (DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
+                return VMI_EVENT_RESPONSE_NONE;
+        }
     }
     else
     {
