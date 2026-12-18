@@ -443,8 +443,11 @@ void get_sha256_memory(drakvuf_t drakvuf, access_context_t* ctx, dump_metadata_s
     aligned_addr = ctx->addr & ~(VMI_PS_4KB - 1);
     intra_page_offset = ctx->addr & (VMI_PS_4KB - 1);
 
-    aligned_len = dump_metadata->dump_size & ~(VMI_PS_4KB - 1);
-    len_remainder = dump_metadata->dump_size & (VMI_PS_4KB - 1);
+    // Account for the intra-page offset so that a dump crossing a page
+    // boundary maps enough pages instead of truncating the checksum input.
+    const size_t total_len = intra_page_offset + dump_metadata->dump_size;
+    aligned_len = total_len & ~(VMI_PS_4KB - 1);
+    len_remainder = total_len & (VMI_PS_4KB - 1);
 
     if (len_remainder)
     {
@@ -1095,7 +1098,7 @@ codemon::codemon(drakvuf_t drakvuf, const codemon_config_struct* config, output_
     }
 
     //Create the default dump file name
-    this->tmp_file_path = this->dump_dir / "/dump.tmp";
+    this->tmp_file_path = this->dump_dir / "dump.tmp";
 
     // Load argument settings
     log_everything = config->log_everything;
