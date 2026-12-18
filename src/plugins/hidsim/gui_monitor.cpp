@@ -272,11 +272,10 @@ bool check_platform_support(drakvuf_t drakvuf)
     win_build_info_t wbi;
 
     {
-        vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+        vmi_lock_guard vmi(drakvuf);
 
         if (VMI_FAILURE == vmi_get_windows_build_info(vmi, &wbi))
         {
-            drakvuf_release_vmi(drakvuf);
             return false;
         }
     }
