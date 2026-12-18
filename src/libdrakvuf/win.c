@@ -132,10 +132,38 @@ static void free_module_info(module_info_t* module_info)
     g_slice_free(module_info_t, module_info);
 }
 
+/* Key wrapping LDR_DATA_TABLE_ENTRY.Flink target addresses, used to detect
+ * cycles in the module list: a guest (e.g., via DKOM) can corrupt a link so
+ * that it points back into the list without ever returning to the head,
+ * which would otherwise make naive traversal spin forever. */
+typedef struct module_list_addr_key
+{
+    addr_t addr;
+} module_list_addr_key_t;
+
+static gboolean module_list_addr_key_equal(gconstpointer a, gconstpointer b)
+{
+    const module_list_addr_key_t* ka = (const module_list_addr_key_t*)a;
+    const module_list_addr_key_t* kb = (const module_list_addr_key_t*)b;
+    return ka->addr == kb->addr;
+}
+
+static guint module_list_addr_key_hash(gconstpointer a)
+{
+    addr_t addr = ((const module_list_addr_key_t*)a)->addr;
+    return (guint)(addr ^ (addr >> 32));
+}
+
 bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, access_context_t* ctx, process_module_visitor_t visitor_func, void* visitor_ctx)
 {
     vmi_instance_t vmi = drakvuf->vmi;
     addr_t next_module = module_list_head;
+
+    /* Guard against corrupted module lists (e.g., links clobbered by DKOM into
+     * a cycle that never returns to the list head) by tracking every entry we
+     * walk past and stopping as soon as one is revisited. */
+    GHashTable* visited_modules = g_hash_table_new_full(module_list_addr_key_hash, module_list_addr_key_equal, g_free, NULL);
+    bool ret = true;
 
     /* walk the module list */
     while (1)
@@ -144,11 +172,24 @@ bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, a
         addr_t tmp_next = 0;
         ctx->addr = next_module;
         if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &tmp_next))
-            return false;
+        {
+            ret = false;
+            break;
+        }
 
         /* if we are back at the list head, we are done */
         if (module_list_head == tmp_next || !tmp_next)
             break;
+
+        module_list_addr_key_t* key = g_new(module_list_addr_key_t, 1);
+        key->addr = tmp_next;
+        if (!g_hash_table_add(visited_modules, key))
+        {
+            /* Already walked this entry: the list forms a cycle, stop walking */
+            PRINT_DEBUG("Module list forms a cycle at 0x%lx, aborting enumeration\n", tmp_next);
+            g_free(key);
+            break;
+        }
 
         ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_DLLBASE];
         addr_t base_addr;
@@ -195,7 +236,10 @@ bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, a
                         break;
 
                     if (!success)
-                        return false;
+                    {
+                        ret = false;
+                        break;
+                    }
                 }
             }
         }
@@ -203,13 +247,21 @@ bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, a
         next_module = tmp_next;
     }
 
-    return true;
+    g_hash_table_destroy(visited_modules);
+
+    return ret;
 }
 
 bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_head, access_context_t* ctx, process_module_visitor_t visitor_func, void* visitor_ctx)
 {
     vmi_instance_t vmi = drakvuf->vmi;
     addr_t next_module = module_list_head;
+
+    /* Guard against corrupted module lists (e.g., links clobbered by DKOM into
+     * a cycle that never returns to the list head) by tracking every entry we
+     * walk past and stopping as soon as one is revisited. */
+    GHashTable* visited_modules = g_hash_table_new_full(module_list_addr_key_hash, module_list_addr_key_equal, g_free, NULL);
+    bool ret = true;
 
     /* walk the module list */
     while (1)
@@ -218,11 +270,24 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
         uint32_t tmp_next = 0;
         ctx->addr = next_module;
         if (VMI_FAILURE == vmi_read_32(vmi, ctx, &tmp_next))
-            return false;
+        {
+            ret = false;
+            break;
+        }
 
         /* if we are back at the list head, we are done */
         if (module_list_head == tmp_next || !tmp_next)
             break;
+
+        module_list_addr_key_t* key = g_new(module_list_addr_key_t, 1);
+        key->addr = tmp_next;
+        if (!g_hash_table_add(visited_modules, key))
+        {
+            /* Already walked this entry: the list forms a cycle, stop walking */
+            PRINT_DEBUG("WOW64 module list forms a cycle at 0x%x, aborting enumeration\n", tmp_next);
+            g_free(key);
+            break;
+        }
 
         ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_DLLBASE];
         uint32_t base_addr = 0;
@@ -269,7 +334,10 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
                         break;
 
                     if (!success)
-                        return false;
+                    {
+                        ret = false;
+                        break;
+                    }
                 }
             }
         }
@@ -277,7 +345,9 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
         next_module = tmp_next;
     }
 
-    return true;
+    g_hash_table_destroy(visited_modules);
+
+    return ret;
 }
 
 
