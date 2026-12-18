@@ -462,12 +462,11 @@ static bool dump_next_vads(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     return false;
 }
 
-static void free_trap(gpointer p)
+static void free_trap(drakvuf_trap_t* t)
 {
-    if (!p)
+    if (!t)
         return;
 
-    drakvuf_trap_t* t = (drakvuf_trap_t*)p;
     if (t->data)
         delete (procdump_ctx*) t->data;
 
@@ -526,13 +525,13 @@ static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     if (ctx->bp)
     {
         ctx->plugin->traps = g_slist_remove(ctx->plugin->traps, ctx->bp);
-        drakvuf_remove_trap(drakvuf, ctx->bp, (drakvuf_trap_free_t)free_trap);
+        drakvuf_remove_trap(drakvuf, ctx->bp, free_trap);
         ctx->bp = nullptr;
     }
     if (ctx->bp2)
     {
         ctx->plugin->traps = g_slist_remove(ctx->plugin->traps, ctx->bp2);
-        drakvuf_remove_trap(drakvuf, ctx->bp2, (drakvuf_trap_free_t)free_trap);
+        drakvuf_remove_trap(drakvuf, ctx->bp2, free_trap);
         ctx->bp2 = nullptr;
     }
 
@@ -547,7 +546,7 @@ static event_response_t complete_stage1(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     restore_registers(info, ctx);
     ctx->plugin->traps = g_slist_remove(ctx->plugin->traps, ctx->bp);
     ctx->bp->data = nullptr;
-    drakvuf_remove_trap(drakvuf, ctx->bp, (drakvuf_trap_free_t)free_trap);
+    drakvuf_remove_trap(drakvuf, ctx->bp, free_trap);
     ctx->bp = nullptr;
 
     drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
@@ -1060,7 +1059,7 @@ procdump::~procdump()
     GSList* loop = this->traps;
     while (loop)
     {
-        free_trap(loop->data);
+        free_trap((drakvuf_trap_t*)loop->data);
         loop = loop->next;
     }
 
