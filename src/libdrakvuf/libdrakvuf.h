@@ -441,6 +441,8 @@ typedef void (*drakvuf_trap_free_t)(drakvuf_trap_t* trap);
 
 typedef void (*event_cb_t) (int fd, void* data);
 
+/* Takes ownership of ignored_processes and frees it on both success (via
+ * drakvuf_close()) and failure. */
 bool drakvuf_init (drakvuf_t* drakvuf,
     const char* domain,
     const char* json_profile,

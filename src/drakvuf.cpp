@@ -241,7 +241,7 @@ drakvuf_c::drakvuf_c(const char* domain,
     if (!success)
     {
         drakvuf_close(drakvuf, leave_paused);
-        g_slist_free(ignored_processes);
+        // drakvuf_init() takes ownership of ignored_processes and frees it on failure
         throw std::runtime_error("drakvuf_init() failed");
     }
 
