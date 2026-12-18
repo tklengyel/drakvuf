@@ -317,7 +317,10 @@ event_response_t hidevm::ReturnNtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_
                         {
                             this->addr_InputBuffer_Status = 0;
                             this->addr_IoStatusBlock_Information = 0;
-                            this->NtClose_hook[hook_ID] = this->createSyscallHook("NtClose", &hidevm::NtClose_cb);
+                            // NtClose_cb looks the hook up with the NtClose syscall entry hook's
+                            // ID (whose target_rsp is always 0), so key it the same way instead
+                            // of with this return hook's target_rsp
+                            this->NtClose_hook[make_hook_id(info, 0)] = this->createSyscallHook("NtClose", &hidevm::NtClose_cb);
                             fmt::print(this->format, "hidevm", drakvuf, info,
                                 keyval("Reason", fmt::Qstr("MSAcpi_ThermalZoneTemperature query spoofed"))
                             );
@@ -447,7 +450,10 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
                     // Save original PID and TID to validate that next steps are in the same chain
                     this->prev_hook_ID = hook_ID;
-                    this->ret_hooks[hook_ID] = std::move(hook);
+                    // ret_hooks must be keyed by the return hook's own target_rsp, since
+                    // that is the value ReturnNtDeviceIoControlFile_cb derives its hook_ID from
+                    auto ret_params = libhook::GetTrapParams(hook->trap_);
+                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
                 }
                 vmi_free_unicode_str(guid_object_name);
                 free(guid_object_name_utf8.contents);
@@ -500,7 +506,8 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     this->addr_IoStatusBlock_Information = IoStatusBlock + this->iostatusblock_information;
 
                     auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
-                    this->ret_hooks[hook_ID] = std::move(hook);
+                    auto ret_params = libhook::GetTrapParams(hook->trap_);
+                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
                 }
             }
         }
@@ -551,7 +558,8 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     if (!this->query_stage)
                         this->query_stage = 1;
                     auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
-                    this->ret_hooks[hook_ID] = std::move(hook);
+                    auto ret_params = libhook::GetTrapParams(hook->trap_);
+                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
                 }
             }
         }
