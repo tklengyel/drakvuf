@@ -288,13 +288,13 @@ static void read_kiservicelimit(vmi_instance_t vmi, addr_t va, uint32_t* limit)
 }
 
 ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_t output)
-    : pluginex(drakvuf, output), format{output}, offsets(new size_t[__OFFSET_MAX])
+    : pluginex(drakvuf, output), format{output}, offsets(__OFFSET_MAX)
 {
     addr_t kiservicetable_rva = 0;
     addr_t kiservicelimit_rva = 0;
     addr_t kernbase = 0;
 
-    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, __OFFSET_MAX, this->offsets))
+    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, __OFFSET_MAX, this->offsets.data()))
     {
         PRINT_DEBUG("[SSDTMON] Failed to get kernel struct member offsets\n");
         throw -1;
@@ -316,7 +316,8 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
             throw -1;
         }
 
-        json_object* profile_json = json_object_from_file(config->win32k_profile);
+        std::unique_ptr<json_object, decltype(&json_object_put)> profile_json(
+            json_object_from_file(config->win32k_profile), json_object_put);
         if (!profile_json)
         {
             PRINT_DEBUG("[SSDTMOD] Failed to load JSON debug info for win32k.sys\n");
@@ -324,14 +325,14 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
         }
 
         addr_t w32pst_rva = 0;
-        if (!json_get_symbol_rva(drakvuf, profile_json, "W32pServiceTable", &w32pst_rva))
+        if (!json_get_symbol_rva(drakvuf, profile_json.get(), "W32pServiceTable", &w32pst_rva))
         {
             PRINT_DEBUG("[SSDTMON] Failed to get RVA of win32k!W32pServiceTable\n");
             throw -1;
         }
 
         addr_t w32psl_rva = 0;
-        if (!json_get_symbol_rva(drakvuf, profile_json, "W32pServiceLimit", &w32psl_rva))
+        if (!json_get_symbol_rva(drakvuf, profile_json.get(), "W32pServiceLimit", &w32psl_rva))
         {
             PRINT_DEBUG("[SSDTMON] Failed to get RVA of win32k!W32pServiceLimit\n");
             throw -1;
@@ -355,7 +356,7 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
             }
 
             size_t servicetable_len = sizeof(uint32_t) * w32pservicelimit;
-            size_t n_pages = (servicetable_len + VMI_PS_4KB) / VMI_PS_4KB;
+            size_t n_pages = (servicetable_len + VMI_PS_4KB - 1) / VMI_PS_4KB;
 
             for (size_t page = 0; page != n_pages; ++page)
             {
@@ -381,7 +382,6 @@ ssdtmon::ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_
                 }
             }
         }
-        json_object_put(profile_json);
     }
 
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "KiServiceTable", &kiservicetable_rva) )
@@ -461,9 +461,4 @@ bool ssdtmon::stop_impl()
         }
     }
     return pluginex::stop_impl();
-}
-
-ssdtmon::~ssdtmon()
-{
-    delete[] offsets;
 }
