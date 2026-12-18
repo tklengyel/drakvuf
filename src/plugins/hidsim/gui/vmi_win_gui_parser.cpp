@@ -120,6 +120,44 @@
 
 #include "vmi_win_gui_parser.h"
 
+/* Bounding-box tracking state for the visible-area scan */
+struct scan_bounds
+{
+    int x0;
+    int x1;
+    int y0;
+    int y1;
+    bool is_x_hole;
+    bool is_y_hole;
+};
+
+/* Updates the bounding-box state with one scanned pixel */
+static void track_pixel(struct scan_bounds* bounds, int x, int y, bool is_free)
+{
+    if (is_free)
+    {
+        if (bounds->x0 == -1 && bounds->y0 == -1)
+        {
+            bounds->x0 = x;
+            bounds->y0 = y;
+        }
+
+        if (!bounds->is_x_hole)
+            bounds->x1 = x;
+
+        if (!bounds->is_y_hole)
+            bounds->y1 = y;
+    }
+    else
+    {
+        if (x == bounds->x0)
+            bounds->is_y_hole = true;
+
+        if (y == bounds->y1)
+            bounds->is_x_hole = true;
+    }
+}
+
 struct rect* get_visible_rect_from_bitmask(
     char* map, size_t n, int scanline, struct rect* r)
 {
@@ -128,9 +166,7 @@ struct rect* get_visible_rect_from_bitmask(
     size_t byte;
     int bit_idx;
     unsigned int bit;
-    int x0 = -1, x1 = -1, y0 = -1, y1 = -1;
-    bool is_y_hole = false;
-    bool is_x_hole = false;
+    struct scan_bounds bounds = { -1, -1, -1, -1, false, false };
 
     for (int y = r->y0; y < r->y1; y++)
     {
@@ -144,31 +180,10 @@ struct rect* get_visible_rect_from_bitmask(
 
             bit_idx = x % 8;
             bit = 0x80 >> bit_idx;
-            if (!(map[byte] & bit))
-            {
-                if (x0 == -1 && y0 == -1)
-                {
-                    x0 = x;
-                    y0 = y;
-                }
-
-                if (!is_x_hole)
-                    x1 = x;
-
-                if (!is_y_hole)
-                    y1 = y;
-            }
-            else
-            {
-                if (x == x0)
-                    is_y_hole = true;
-
-                if (y == y1)
-                    is_x_hole = true;
-            }
+            track_pixel(&bounds, x, y, !(map[byte] & bit));
         }
     }
-    if (x1 != -1 && y1 != -1)
+    if (bounds.x1 != -1 && bounds.y1 != -1)
     {
         result = (struct rect*) malloc(sizeof(struct rect));
         if (!result)
@@ -176,12 +191,12 @@ struct rect* get_visible_rect_from_bitmask(
             fprintf(stderr, "[HIDSIM][MONITOR] Memory allocation for result-wnd failed\n");
             return NULL;
         }
-        result->x0 = x0;
-        result->x1 = x1;
-        result->y0 = y0;
-        result->y1 = y1;
-        result->w = x1 - x0;
-        result->h = y1 - y0;
+        result->x0 = bounds.x0;
+        result->x1 = bounds.x1;
+        result->y0 = bounds.y0;
+        result->y1 = bounds.y1;
+        result->w = bounds.x1 - bounds.x0;
+        result->h = bounds.y1 - bounds.y0;
     }
 
     return result;
@@ -385,6 +400,26 @@ bool filter_wnd_text(wchar_t* text)
     return false;
 }
 
+#ifndef DISABLE_ATOMS
+/* Checks whether a window's class belongs to the irrelevant atom classes */
+static bool is_irrelevant_wnd_class(GHashTable* atom_table, uint16_t atom)
+{
+    struct atom_entry* a = (struct atom_entry*) g_hash_table_lookup(atom_table,
+            GUINT_TO_POINTER(atom));
+
+    if (!a || !a->name)
+        return false;
+
+    for (size_t j = 0; j < ARRAY_SIZE(IRRELEVANT_ATOM_CLASSES); j++)
+    {
+        if (wcscmp(a->name, IRRELEVANT_ATOM_CLASSES[j]) == 0)
+            return true;
+    }
+
+    return false;
+}
+#endif
+
 int find_button_to_click(vmi_instance_t vmi, struct desktop* desk,
     GArray* wins, struct wnd* btn)
 {
@@ -454,18 +489,8 @@ int find_button_to_click(vmi_instance_t vmi, struct desktop* desk,
         }
 #ifndef DISABLE_ATOMS
         /* Refines selection by filtering based on window class */
-        if (cand && cand->atom)
-        {
-            struct atom_entry* a = (struct atom_entry*) g_hash_table_lookup(
-                    desk->atom_table, GUINT_TO_POINTER(wnd->atom));
-
-            if (a && a->name)
-                for (size_t j = 0; j < ARRAY_SIZE(IRRELEVANT_ATOM_CLASSES); j++)
-                {
-                    if (wcscmp(a->name, IRRELEVANT_ATOM_CLASSES[j]) == 0)
-                        cand = NULL;
-                }
-        }
+        if (cand && cand->atom && is_irrelevant_wnd_class(desk->atom_table, wnd->atom))
+            cand = NULL;
 #endif
         if (!cand)
         {
@@ -789,10 +814,130 @@ status_t populate_winsta(vmi_instance_t vmi, struct winsta* winsta, addr_t addr,
     return VMI_SUCCESS;
 }
 
+/* Checks whether a window station has already been collected */
+static bool winsta_is_known(GArray* winstas, addr_t winsta_addr)
+{
+    for (size_t i = 0; i < winstas->len; i++)
+    {
+        struct winsta* cand = g_array_index(winstas, struct winsta*, i);
+
+        if (!cand)
+            break;
+        if (cand->addr == winsta_addr)
+            return true;
+    }
+
+    return false;
+}
+
+/* Collects a window station, unless it was seen before */
+static void collect_winsta(vmi_instance_t vmi, GArray* winstas, addr_t winsta_addr,
+    vmi_pid_t pid)
+{
+    if (winsta_is_known(winstas, winsta_addr))
+        return;
+
+    struct winsta* w = (struct winsta*) malloc(sizeof(struct winsta));
+    memset(w, 0, sizeof(struct winsta));
+    populate_winsta(vmi, w, winsta_addr, pid);
+    g_array_append_val(winstas, w);
+}
+
+/*
+ * Walks the list of threads belonging to one process and collects the window
+ * stations referenced by the threads' Win32ThreadInfo structs
+ */
+static status_t collect_winstas_of_process(vmi_instance_t vmi,
+    addr_t current_process, addr_t thrd_list_head, vmi_pid_t pid,
+    GArray* winstas)
+{
+    addr_t cur_thrd_list_entry = thrd_list_head;
+    addr_t next_thread_entry = 0;
+    bool is_first = true;
+
+    /* Walks the list of threads belonging to the current process */
+    while (1)
+    {
+        if (!is_first) /* Consecutive calls */
+        {
+            /* Retrieves pointer of ThreadListHead-member == associated thread */
+            if (VMI_FAILURE == vmi_read_addr_va(vmi, cur_thrd_list_entry, 0,
+                    &next_thread_entry))
+            {
+                fprintf(stderr, "Failed to read ThreadListHead-pointer at %" PRIx64 "\n",
+                    current_process + symbol_offsets.thread_list_head_offset);
+                g_array_free(winstas, true);
+                return VMI_FAILURE;
+            }
+
+            /* All threads processed, exit loop */
+            if (next_thread_entry == thrd_list_head)
+                break;
+
+            cur_thrd_list_entry = next_thread_entry;
+        }
+        else
+            is_first = false;
+
+        /* Calculates offset to the start of the _ETHREAD-struct */
+        addr_t cur_ethread = cur_thrd_list_entry - symbol_offsets.thread_list_entry_offset;
+
+        /* _ETHREAD contains a _KTHREAD structure (of size 0x200 for Win7) in the beginning */
+        addr_t cur_kthread = cur_ethread;
+        addr_t teb = 0;
+
+        /* Retrieves pointer to TEB */
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, cur_kthread + symbol_offsets.teb_offset, 0, &teb))
+        {
+            fprintf(stderr, "Failed to read Teb-pointer at %" PRIx64 "\n",
+                cur_kthread + symbol_offsets.teb_offset);
+            return VMI_FAILURE;
+        }
+
+        addr_t w32thrd_info = 0;
+
+        if (teb < 0x8000000)
+            continue;
+
+        /* Retrieves pointer to Win32ThreadInfo-struct */
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, teb +
+                symbol_offsets.teb_win32threadinfo_offset, pid, &w32thrd_info))
+            continue;
+
+        /* Since not every thread has a THREADINFO-struct, skip thread in this case */
+        if (!w32thrd_info)
+            continue;
+
+        addr_t desktop_info = 0;
+        /*
+         * Retrieves pointer desktop info struct. This used for determining,
+         * whether winsta is present
+         */
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, w32thrd_info +
+                symbol_offsets.w32t_deskinfo_offset, pid, &desktop_info))
+            continue;
+
+        addr_t cur_pwinsta = 0;
+
+        /* Retrieves pointer to winsta struct */
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, w32thrd_info +
+                symbol_offsets.w32t_pwinsta_offset, pid, &cur_pwinsta))
+        {
+            fprintf(stderr, "Failed to read pointer to tagWINDOWSTATION at %" PRIx64
+                "\n", w32thrd_info + symbol_offsets.w32t_pwinsta_offset);
+            continue;
+        }
+
+        if (cur_pwinsta && cur_pwinsta > 0x1000)
+            collect_winsta(vmi, winstas, cur_pwinsta, pid);
+    }
+
+    return VMI_SUCCESS;
+}
+
 /* Iterates over process list an retrieves all tagWINDOWSTATION-structs */
 status_t retrieve_winstas_from_procs(vmi_instance_t vmi, GArray* winstas)
 {
-
     addr_t cur_list_entry = symbol_offsets.ps_active_process_head;
     addr_t next_list_entry = 0;
 
@@ -830,118 +975,9 @@ status_t retrieve_winstas_from_procs(vmi_instance_t vmi, GArray* winstas)
             return VMI_FAILURE;
         }
 
-        addr_t cur_thrd_list_entry = thrd_list_head;
-        addr_t cur_ethread = 0;
-        addr_t next_thread_entry = 0;
-        bool is_first = true;
-
-        /* Walks the list of threads belonging to the current process */
-        while (1)
-        {
-            if (!is_first) /* Consecutive calls */
-            {
-                /* Retrieves pointer of ThreadListHead-member == associated thread */
-                if (VMI_FAILURE == vmi_read_addr_va(vmi, cur_thrd_list_entry, 0,
-                        &next_thread_entry))
-                {
-                    fprintf(stderr, "Failed to read ThreadListHead-pointer at %" PRIx64 "\n",
-                        current_process + symbol_offsets.thread_list_head_offset);
-                    g_array_free(winstas, true);
-                    return VMI_FAILURE;
-                }
-
-                /* All threads processed, exit loop */
-                if (next_thread_entry == thrd_list_head)
-                {
-                    break;
-                }
-
-                cur_thrd_list_entry = next_thread_entry;
-
-            }
-            else
-                is_first = false;
-
-            /* Calculates offset to the start of the _ETHREAD-struct */
-            cur_ethread = cur_thrd_list_entry - symbol_offsets.thread_list_entry_offset;
-
-
-            /* _ETHREAD contains a  _KTHREAD structure (of size 0x200 for Win7) in the beginning */
-            addr_t cur_kthread = cur_ethread;
-            addr_t teb = 0;
-
-            /* Retrieves pointer to TEB  */
-            if (VMI_FAILURE == vmi_read_addr_va(vmi, cur_kthread + symbol_offsets.teb_offset, 0, &teb))
-            {
-                fprintf(stderr, "Failed to read Teb-pointer at %" PRIx64 "\n",
-                    cur_kthread + symbol_offsets.teb_offset);
-                return VMI_FAILURE;
-            }
-
-            addr_t w32thrd_info = 0;
-
-            if (teb < 0x8000000)
-            {
-                continue;
-            }
-
-            /* Retrieves pointer to Win32ThreadInfo-struct */
-            if (VMI_FAILURE == vmi_read_addr_va(vmi, teb +
-                    symbol_offsets.teb_win32threadinfo_offset, pid, &w32thrd_info))
-            {
-                continue;
-            }
-
-            /* Since not every thread has a THREADINFO-struct, skip thread in this case */
-            if (!w32thrd_info)
-            {
-                continue;
-            }
-
-            addr_t desktop_info = 0;
-            /*
-             * Retrieves pointer desktop info struct. This used for determining,
-             * whether winsta is present
-             */
-            if (VMI_FAILURE == vmi_read_addr_va(vmi, w32thrd_info +
-                    symbol_offsets.w32t_deskinfo_offset, pid, &desktop_info))
-            {
-                continue;
-            }
-
-            addr_t cur_pwinsta = 0;
-
-            /* Retrieves pointer to winsta struct */
-            if (VMI_FAILURE == vmi_read_addr_va(vmi, w32thrd_info +
-                    symbol_offsets.w32t_pwinsta_offset, pid, &cur_pwinsta))
-            {
-                fprintf(stderr, "Failed to read pointer to tagWINDOWSTATION at %" PRIx64
-                    "\n", w32thrd_info + symbol_offsets.w32t_pwinsta_offset);
-                continue;
-            }
-
-            if (cur_pwinsta && cur_pwinsta > 0x1000)
-            {
-                bool is_known = false;
-
-                for (size_t i = 0; i < winstas->len; i++)
-                {
-                    struct winsta* cand = g_array_index(winstas, struct winsta*, i);
-
-                    if (!cand)
-                        break;
-                    if (cand->addr == cur_pwinsta)
-                        is_known = true;
-                }
-                if (!is_known)
-                {
-                    struct winsta* w = (struct winsta*) malloc(sizeof(struct winsta));
-                    memset(w, 0, sizeof(struct winsta));
-                    populate_winsta(vmi, w, cur_pwinsta, pid);
-                    g_array_append_val(winstas, w);
-                }
-            }
-        }
+        if (VMI_FAILURE == collect_winstas_of_process(vmi, current_process,
+                thrd_list_head, pid, winstas))
+            return VMI_FAILURE;
 
         cur_list_entry = next_list_entry;
 
@@ -959,21 +995,18 @@ status_t retrieve_winstas_from_procs(vmi_instance_t vmi, GArray* winstas)
          * Windows, we should stop the loop at the last element in the list
          */
         if (next_list_entry == symbol_offsets.ps_active_process_head)
-        {
             break;
-        }
     }
 
     return VMI_SUCCESS;
 }
-
 status_t find_first_active_desktop(vmi_instance_t vmi, struct desktop* d)
 {
     status_t ret = VMI_FAILURE;
     char* desk_name = NULL;
     GArray* winstas = g_array_new(true, true, sizeof(struct winsta*));
     /* Clean up function to free all dynamically allocated member fields */
-    g_array_set_clear_func(winstas, (GDestroyNotify) clear_winsta_container);
+    g_array_set_clear_func(winstas, clear_winsta_container);
 
     /* Gathers windows stations with all desktops by iterating over all procs */
     ret = retrieve_winstas_from_procs(vmi, winstas);
@@ -1038,7 +1071,8 @@ int scan_for_clickable_button(vmi_instance_t vmi, struct desktop* d,
 
     if (VMI_FAILURE == retrieve_window_addresses(vmi, d, &win_addresses))
     {
-        g_array_free(win_addresses, true);
+        if (win_addresses)
+            g_array_free(win_addresses, true);
         return -1;
     }
 
@@ -1060,19 +1094,24 @@ void free_wnd_container(struct wnd* w)
     free(w);
 }
 
-void clear_winsta_container(struct winsta** w)
+/*
+ * GArray destroy notify function for arrays holding struct winsta*:
+ * frees the winsta struct itself along with its dynamically allocated
+ * member fields.
+ */
+void clear_winsta_container(gpointer w)
 {
-    if (*w)
-    {
-        free((*w)->name);
-        free((*w)->desktops);
-    }
+    free_winsta_container(*(struct winsta**) w);
 }
 
 void free_winsta_container(struct winsta* w)
 {
-    clear_winsta_container(&w);
-    free(w);
+    if (w)
+    {
+        free(w->name);
+        free(w->desktops);
+        free(w);
+    }
 }
 
 void clear_desktop_container(struct desktop* d)

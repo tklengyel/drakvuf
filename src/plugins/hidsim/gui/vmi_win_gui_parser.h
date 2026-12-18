@@ -196,7 +196,7 @@ struct wnd
 
 void clear_wnd_container(struct wnd* w);
 void free_wnd_container(struct wnd* w);
-void clear_winsta_container(struct winsta** w);
+void clear_winsta_container(gpointer w);
 void free_winsta_container(struct winsta* w);
 void clear_desktop_container(struct desktop* d);
 
