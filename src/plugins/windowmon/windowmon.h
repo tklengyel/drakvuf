@@ -115,9 +115,11 @@ struct windowmon_config
 class windowmon: public plugin
 {
 public:
+    drakvuf_t drakvuf;
     const output_format_t format;
 
     windowmon(drakvuf_t drakvuf, const windowmon_config* config, output_format_t output);
+    ~windowmon();
 
 private:
     virtual bool stop_impl() override;

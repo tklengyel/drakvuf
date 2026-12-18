@@ -110,6 +110,7 @@
 class exmon: public plugin
 {
 public:
+    drakvuf_t drakvuf;
     drakvuf_trap_t trap =
     {
         .breakpoint.lookup_type = LOOKUP_PID,

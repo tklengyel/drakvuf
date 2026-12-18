@@ -206,7 +206,8 @@ static bool register_trap( drakvuf_t drakvuf, json_object* profile_json, const c
 }
 
 clipboardmon::clipboardmon(drakvuf_t drakvuf, const clipboardmon_config* c, output_format_t output)
-    : format(output)
+    : drakvuf{drakvuf}
+    , format(output)
 {
     if ( !c->win32k_profile )
     {
@@ -221,20 +222,42 @@ clipboardmon::clipboardmon(drakvuf_t drakvuf, const clipboardmon_config* c, outp
         throw -1;
     }
 
-    assert(sizeof(traps) / sizeof(traps[0]) >= 4);
-    if ( !register_trap(drakvuf, profile_json, "NtUserGetClipboardData", &traps[0], cb) )
-        throw -1;
-    if ( !register_trap(drakvuf, profile_json, "NtUserAddClipboardFormatListener", &traps[1], cb) )
-        throw -1;
-    if ( !register_trap(drakvuf, profile_json, "NtUserSetClipboardViewer", &traps[2], cb) )
-        throw -1;
-    if ( !register_trap(drakvuf, profile_json, "NtUserSetClipboardData", &traps[3], cb) )
-        throw -1;
+    const char* const function_names[] =
+    {
+        "NtUserGetClipboardData",
+        "NtUserAddClipboardFormatListener",
+        "NtUserSetClipboardViewer",
+        "NtUserSetClipboardData",
+    };
+
+    assert(sizeof(traps) / sizeof(traps[0]) == sizeof(function_names) / sizeof(function_names[0]));
+    for (size_t i = 0; i < sizeof(traps) / sizeof(traps[0]); ++i)
+    {
+        if ( !register_trap(drakvuf, profile_json, function_names[i], &traps[i], cb) )
+        {
+            /* Unregister the traps that were successfully added before the failure. */
+            for (size_t j = 0; j < i; ++j)
+            {
+                drakvuf_remove_trap(drakvuf, &traps[j], nullptr);
+            }
+            json_object_put(profile_json);
+            throw -1;
+        }
+    }
 
     json_object_put(profile_json);
 }
 
+clipboardmon::~clipboardmon()
+{
+    stop();
+}
+
 bool clipboardmon::stop_impl()
 {
+    for (size_t i = 0; i < sizeof(traps) / sizeof(traps[0]); ++i)
+    {
+        drakvuf_remove_trap(drakvuf, &traps[i], nullptr);
+    }
     return true;
 }
