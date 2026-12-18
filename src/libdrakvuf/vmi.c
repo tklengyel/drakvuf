@@ -1632,6 +1632,7 @@ void remove_trap(drakvuf_t drakvuf,
             if ( !container )
                 return;
 
+            g_hash_table_remove(drakvuf->memaccess_lookup_trap, trap);
             container->traps = g_slist_remove(container->traps, trap);
 
             if (!container->traps)
@@ -1646,7 +1647,6 @@ void remove_trap(drakvuf_t drakvuf,
                     if ( remapped_gfn )
                         remapped_gfn->active = 0;
 
-                    g_hash_table_remove(drakvuf->memaccess_lookup_trap, trap);
                     g_hash_table_remove(drakvuf->memaccess_lookup_gfn, GSIZE_TO_POINTER(container->memaccess.gfn));
 
                 }
