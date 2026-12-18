@@ -1855,49 +1855,63 @@ bool win_find_mmvad(drakvuf_t drakvuf, addr_t eprocess, addr_t vaddr, mmvad_info
     return false;
 }
 
-static bool win_traverse_mmvad_node(drakvuf_t drakvuf, addr_t node_addr, mmvad_callback callback, void* callback_data)
+static void fill_subsection_fields(drakvuf_t drakvuf, addr_t node_addr, mmvad_info_t* mmvad)
 {
-    bool is_win7 = vmi_get_winver( drakvuf->vmi ) <= VMI_OS_WINDOWS_7;
-    bool is32bit = (drakvuf_get_page_mode(drakvuf) != VMI_PM_IA32E);
-
-    int pool_tag_delta = is32bit ? POOL_TAG_SIZE_X86 : POOL_TAG_SIZE_X64;
+    addr_t subsection;
+    addr_t control_area;
+    addr_t segment;
+    uint32_t ptes;
+    addr_t prototype_pte;
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_PID,
         .pid = 4
     );
 
-    addr_t left_child;
-    addr_t right_child;
+    ctx.addr = node_addr + drakvuf->offsets[MMVAD_SUBSECTION];
 
-    uint64_t starting_vpn = 0;
-    uint64_t ending_vpn = 0;
-
-    uint64_t mmvad_core = 0;
-
-    if (!win_parse_mmvad(drakvuf, node_addr, &left_child, &right_child, &starting_vpn, &ending_vpn, &mmvad_core))
-        return false;
-
-    if (starting_vpn == 0 && ending_vpn == 0)
+    if (vmi_read_addr(drakvuf->vmi, &ctx, &subsection) == VMI_SUCCESS)
     {
-        // the root node seems to be empty with only right child pointer filled in
-        return win_traverse_mmvad_node(drakvuf, right_child, callback, callback_data);
-    }
+        ctx.addr = subsection + drakvuf->offsets[SUBSECTION_CONTROL_AREA];
 
-    uint32_t pool_tag;
-    addr_t subsection;
-    addr_t control_area;
-    addr_t segment;
-    uint32_t ptes;
-    addr_t prototype_pte;
+        if (vmi_read_addr(drakvuf->vmi, &ctx, &control_area) == VMI_SUCCESS)
+        {
+            mmvad->file_name_ptr = win_get_file_name_ptr_from_controlarea(drakvuf, control_area);
+
+            // FIXME We could get this fields form MMVAD.FirstPrototypePte and MMVAD.LastPrototypePte
+            ctx.addr = control_area + drakvuf->offsets[CONTROL_AREA_SEGMENT];
+
+            if (vmi_read_addr(drakvuf->vmi, &ctx, &segment) == VMI_SUCCESS)
+            {
+                ctx.addr = segment + drakvuf->offsets[SEGMENT_TOTALNUMBEROFPTES];
+
+                if (vmi_read_32(drakvuf->vmi, &ctx, &ptes) == VMI_SUCCESS)
+                {
+                    mmvad->total_number_of_ptes = ptes;
+                }
+
+                ctx.addr = segment + drakvuf->offsets[SEGMENT_PROTOTYPEPTE];
+
+                if (vmi_read_addr(drakvuf->vmi, &ctx, &prototype_pte) == VMI_SUCCESS)
+                {
+                    mmvad->prototype_pte = prototype_pte;
+                }
+            }
+        }
+    }
+}
+
+static bool read_mmvad_details(drakvuf_t drakvuf, addr_t node_addr, uint64_t mmvad_core, int pool_tag_delta, mmvad_info_t* mmvad)
+{
+    bool is_win7 = vmi_get_winver( drakvuf->vmi ) <= VMI_OS_WINDOWS_7;
+
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_PID,
+        .pid = 4
+    );
+
     uint64_t flags = 0;
     uint32_t flags1 = 0;
-
-    mmvad_info_t mmvad;
-    mmvad.file_name_ptr = 0;
-    mmvad.total_number_of_ptes = 0;
-    mmvad.prototype_pte = 0;
-    mmvad.node_addr = node_addr;
 
     if (is_win7)
     {
@@ -1924,6 +1938,7 @@ static bool win_traverse_mmvad_node(drakvuf_t drakvuf, addr_t node_addr, mmvad_c
     }
 
     // read Windows' PoolTag which is 12 bytes before the actual object
+    uint32_t pool_tag;
     ctx.addr = node_addr - pool_tag_delta;
     if (vmi_read_32(drakvuf->vmi, &ctx, &pool_tag) != VMI_SUCCESS)
     {
@@ -1934,51 +1949,66 @@ static bool win_traverse_mmvad_node(drakvuf_t drakvuf, addr_t node_addr, mmvad_c
     // some types are shorter and don't even contain "Subsection" field
     if (pool_tag == POOL_TAG_VADL || pool_tag == POOL_TAG_VAD || pool_tag == POOL_TAG_VADM)
     {
-        ctx.addr = node_addr + drakvuf->offsets[MMVAD_SUBSECTION];
-
-        if (vmi_read_addr(drakvuf->vmi, &ctx, &subsection) == VMI_SUCCESS)
-        {
-            ctx.addr = subsection + drakvuf->offsets[SUBSECTION_CONTROL_AREA];
-
-            if (vmi_read_addr(drakvuf->vmi, &ctx, &control_area) == VMI_SUCCESS)
-            {
-                mmvad.file_name_ptr = win_get_file_name_ptr_from_controlarea(drakvuf, control_area);
-
-                // FIXME We could get this fields form MMVAD.FirstPrototypePte and MMVAD.LastPrototypePte
-                ctx.addr = control_area + drakvuf->offsets[CONTROL_AREA_SEGMENT];
-
-                if (vmi_read_addr(drakvuf->vmi, &ctx, &segment) == VMI_SUCCESS)
-                {
-                    ctx.addr = segment + drakvuf->offsets[SEGMENT_TOTALNUMBEROFPTES];
-
-                    if (vmi_read_32(drakvuf->vmi, &ctx, &ptes) == VMI_SUCCESS)
-                    {
-                        mmvad.total_number_of_ptes = ptes;
-                    }
-
-                    ctx.addr = segment + drakvuf->offsets[SEGMENT_PROTOTYPEPTE];
-
-                    if (vmi_read_addr(drakvuf->vmi, &ctx, &prototype_pte) == VMI_SUCCESS)
-                    {
-                        mmvad.prototype_pte = prototype_pte;
-                    }
-                }
-            }
-        }
+        fill_subsection_fields(drakvuf, node_addr, mmvad);
     }
+
+    mmvad->flags = flags;
+    mmvad->flags1 = flags1;
+
+    return true;
+}
+
+static bool win_traverse_mmvad_node(drakvuf_t drakvuf, addr_t node_addr, int depth, mmvad_callback callback, void* callback_data)
+{
+    if (!node_addr)
+        return false;
+
+    if (depth > MMVAD_MAX_DEPTH)
+    {
+        PRINT_DEBUG("Error. Max depth exceeded when walking MMVAD tree.\n");
+        return false;
+    }
+
+    bool is32bit = (drakvuf_get_page_mode(drakvuf) != VMI_PM_IA32E);
+
+    int pool_tag_delta = is32bit ? POOL_TAG_SIZE_X86 : POOL_TAG_SIZE_X64;
+
+    addr_t left_child;
+    addr_t right_child;
+
+    uint64_t starting_vpn = 0;
+    uint64_t ending_vpn = 0;
+
+    uint64_t mmvad_core = 0;
+
+    if (!win_parse_mmvad(drakvuf, node_addr, &left_child, &right_child, &starting_vpn, &ending_vpn, &mmvad_core))
+        return false;
+
+    if (starting_vpn == 0 && ending_vpn == 0)
+    {
+        // the root node seems to be empty with only right child pointer filled in
+        return win_traverse_mmvad_node(drakvuf, right_child, depth + 1, callback, callback_data);
+    }
+
+    mmvad_info_t mmvad;
+    mmvad.file_name_ptr = 0;
+    mmvad.total_number_of_ptes = 0;
+    mmvad.prototype_pte = 0;
+    mmvad.node_addr = node_addr;
+
+    if (!read_mmvad_details(drakvuf, node_addr, mmvad_core, pool_tag_delta, &mmvad))
+        return false;
 
     mmvad.starting_vpn = starting_vpn;
     mmvad.ending_vpn = ending_vpn;
-    mmvad.flags = flags;
-    mmvad.flags1 = flags1;
 
-    if (win_traverse_mmvad_node(drakvuf, left_child, callback, callback_data))
+    if (win_traverse_mmvad_node(drakvuf, left_child, depth + 1, callback, callback_data))
         return true;
 
     if (callback(drakvuf, &mmvad, callback_data))
         return true;
 
-    return win_traverse_mmvad_node(drakvuf, right_child, callback, callback_data);
+    return win_traverse_mmvad_node(drakvuf, right_child, depth + 1, callback, callback_data);
 }
 
 bool win_traverse_mmvad(drakvuf_t drakvuf, addr_t eprocess, mmvad_callback callback, void* callback_data)
@@ -2008,7 +2038,7 @@ bool win_traverse_mmvad(drakvuf_t drakvuf, addr_t eprocess, mmvad_callback callb
     }
 
     if (node_addr)
-        return win_traverse_mmvad_node(drakvuf, node_addr, callback, callback_data);
+        return win_traverse_mmvad_node(drakvuf, node_addr, 0, callback, callback_data);
 
     return false;
 }
