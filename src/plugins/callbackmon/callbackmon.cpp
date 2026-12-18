@@ -704,7 +704,7 @@ callbackmon::callbackmon(drakvuf_t drakvuf, const callbackmon_config* config, ou
         {
             addr_t driver{};
             if (VMI_SUCCESS != vmi_read_addr_va(vmi, device + offsets[DEVICE_OBJECT_DRIVER_OBJECT], 0, &driver) ||
-                VMI_SUCCESS != vmi_read_addr_va(vmi, device + offsets[DRIVER_OBJECT_MAJOR_FUNCTION] + irp_mj_shutdown * ptrsize, 0, &device))
+                VMI_SUCCESS != vmi_read_addr_va(vmi, driver + offsets[DRIVER_OBJECT_MAJOR_FUNCTION] + irp_mj_shutdown * ptrsize, 0, &device))
                 throw -1;
         }
         return devices;
@@ -835,9 +835,9 @@ bool callbackmon::stop_impl()
     {
         snapshot = std::make_unique<callbackmon>(drakvuf, &config, format);
     }
-    catch (const std::exception& e)
+    catch (int)
     {
-        PRINT_DEBUG("[CALLBACKMON] Failed to perform final analsys. err: %s\n", e.what());
+        PRINT_DEBUG("[CALLBACKMON] Failed to perform final analysis.\n");
         return true;
     }
 
