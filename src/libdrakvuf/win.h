@@ -128,6 +128,8 @@ char* win_get_process_name(drakvuf_t drakvuf, addr_t eprocess_base, bool fullpat
 
 char* win_get_process_commandline(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t eprocess_base);
 
+char* win_get_process_commandline_by_pid(drakvuf_t drakvuf, addr_t eprocess_base, vmi_pid_t pid);
+
 bool win_get_process_pid(drakvuf_t drakvuf, addr_t eprocess_base, int32_t* pid);
 
 char* win_get_current_process_name(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool fullpath);

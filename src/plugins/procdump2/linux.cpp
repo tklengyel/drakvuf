@@ -401,7 +401,8 @@ void linux_procdump::print_dump_info(std::shared_ptr<linux_procdump_task_t> task
         keyval("Status", fmt::Estr("Success"))
     );
 
-    g_free(const_cast<char*>(info.proc_data.name));
+    g_free((gpointer)task->process_data.name);
+    task->process_data.name = nullptr;
 }
 
 // https://elixir.bootlin.com/linux/latest/source/lib/maple_tree.c#L208
@@ -724,6 +725,7 @@ void linux_procdump::dump_process(drakvuf_t drakvuf, std::shared_ptr<linux_procd
     {
         print_dump_failure(task->process_base, "Failed to read process memory");
         //task->writer->finish();
+        g_free(const_cast<char*>(task->process_data.name));
         return;
     }
 

@@ -140,7 +140,7 @@ void process_visitor(drakvuf_t drakvuf, addr_t process, void* visitor_ctx)
 
     gint64 t = g_get_real_time();
 
-    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data);
+    fmt::print_running_process(ctx->format, "procmon", drakvuf, t, data, nullptr);
 
     g_free(const_cast<char*>(data.name));
 }
@@ -381,7 +381,7 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
         return VMI_EVENT_RESPONSE_NONE;
     }
 
-    proc_data_t target_proc_data;
+    proc_data_t target_proc_data = {};
     if (!drakvuf_get_process_data(drakvuf, process_base_of_target_process, &target_proc_data))
     {
         PRINT_DEBUG("[PROCMON] Failed to get data of affected process\n");
@@ -394,6 +394,7 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
     if (!process_base_of_current_process)
     {
         g_free(target_thread_name);
+        g_free(const_cast<char*>(target_proc_data.name));
         PRINT_DEBUG("[PROCMON] Failed to get process_base of affected process\n");
         return VMI_EVENT_RESPONSE_NONE;
     }

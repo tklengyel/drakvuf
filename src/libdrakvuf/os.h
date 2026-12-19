@@ -142,6 +142,9 @@ typedef struct os_interface
     char* (*get_process_commandline)
     (drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t eprocess_base);
 
+    char* (*get_process_commandline_by_pid)
+    (drakvuf_t drakvuf, addr_t eprocess_base, vmi_pid_t pid);
+
     char* (*get_current_process_name)
     (drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool fullpath);
 

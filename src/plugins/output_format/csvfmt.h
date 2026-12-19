@@ -183,20 +183,56 @@ struct DataPrinter
         return true;
     }
 
+    static bool print_csv_string(std::ostream& os, const std::string& value)
+    {
+        char const* const hexdig = "0123456789ABCDEF";
+        const char* p = value.data();
+        const size_t n = value.size();
+        size_t start = 0;
+        os << '"';
+        for (size_t i = 0; i < n; i++)
+        {
+            unsigned char c = p[i];
+            if (c >= ' ' && c != '"')
+                continue;
+            if (start < i)
+                os.write(p + start, i - start);
+            switch (c)
+            {
+                case '"':
+                    os.write("\"\"", 2);
+                    break;
+                case '\r':
+                    os.write("\\r", 2);
+                    break;
+                case '\n':
+                    os.write("\\n", 2);
+                    break;
+                default:
+                {
+                    char esc[4] = {'\\', 'x', hexdig[c >> 4], hexdig[c & 0xF]};
+                    os.write(esc, 4);
+                    break;
+                }
+            }
+            start = i + 1;
+        }
+        if (start < n)
+            os.write(p + start, n - start);
+        os << '"';
+        return true;
+    }
+
     template <class Tv = T>
     static bool print(std::ostream& os, const fmt::Qstr<Tv>& data, char)
     {
-        os << '"' << data.value << '"';
-        return true;
+        return print_csv_string(os, data.value);
     }
 
     template <class Tv = T>
     static bool print(std::ostream& os, const fmt::Estr<Tv>& data, char)
     {
-        gchar* escaped = drakvuf_escape_str(data.value.c_str());
-        os << escaped;
-        g_free(escaped);
-        return true;
+        return print_csv_string(os, data.value);
     }
 
     template <class Tv = T>
@@ -353,14 +389,15 @@ void print(const char* plugin_name, drakvuf_t drakvuf, const drakvuf_trap_info_t
     fmt::cout << std::endl;
 }
 
-inline void print_running_process(const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data)
+inline void print_running_process(const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data, const char* cmdline)
 {
     print(plugin_name, drakvuf, nullptr,
         keyval("Time", TimeVal{UNPACK_TIMEVAL(timestamp)}),
         keyval("PID", fmt::Nval(proc_data.pid)),
         keyval("PPID", fmt::Nval(proc_data.ppid)),
         keyval("RunningProcess", fmt::Qstr(proc_data.name)),
-        keyval("Bitness", fmt::Nval(static_cast<int>(proc_data.bitness)))
+        keyval("Bitness", fmt::Nval(static_cast<int>(proc_data.bitness))),
+        cmdline ? std::optional(keyval("CommandLine", fmt::Qstr(cmdline))) : std::nullopt
     );
 }
 
