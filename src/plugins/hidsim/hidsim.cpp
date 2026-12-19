@@ -173,7 +173,10 @@ hidsim::hidsim(drakvuf_t drakvuf, const hidsim_config* config) :
 {
     /* Constructs path to Unix domain socket of Xen guest under investigation */
     this->sock_path = construct_sock_path(drakvuf);
-    PRINT_DEBUG("[HIDSIM] Using Unix domain socket: %s\n", this->sock_path.c_str());
+    if (drakvuf_qmp_is_connected(drakvuf))
+        PRINT_DEBUG("[HIDSIM] Using the QMP connection of DRAKVUF\n");
+    else
+        PRINT_DEBUG("[HIDSIM] Using Unix domain socket: %s\n", this->sock_path.c_str());
 
     if (config->template_fp)
     {
@@ -195,7 +198,7 @@ hidsim::hidsim(drakvuf_t drakvuf, const hidsim_config* config) :
         this->is_monitor = false;
 
     /* Starts injection thread */
-    this->thread_inject = std::thread(hid_inject, sock_path.c_str(),
+    this->thread_inject = std::thread(hid_inject, drakvuf, sock_path.c_str(),
             template_path.c_str(), is_rand_clicks, &coords, &has_to_stop);
 
     /* GUI Reconstruction thread */
