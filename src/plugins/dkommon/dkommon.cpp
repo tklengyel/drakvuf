@@ -502,6 +502,68 @@ static void register_driver_trap(dkommon* plugin, breakpoint_in_system_process_s
         PRINT_DEBUG("[DKOMMON] MiProcessLoaderEntry not found, driver load/unload monitoring disabled\n");
 }
 
+/* Install user-mode breakpoints on the services.exe add/remove service functions named in the
+ * json profile. Returns false when hooking failed and the caller must skip enumerating services,
+ * mirroring the early return of the original constructor; throws on unresolved symbols. */
+bool dkommon::setup_usermode_service_hooks(vmi_instance_t vmi, const dkommon_config* config)
+{
+    // Only win7 sp1 x64 and win10 1803 x64 are supported
+    if (this->winver != win_7_sp1_ver && this->winver != win_10_1803_ver)
+        return true;
+
+    auto profile_json = json_object_from_file(config->services_profile);
+    if (!profile_json)
+        return true;
+
+    addr_t fn_srv_add = 0;
+    addr_t fn_srv_del = 0;
+    if (this->winver == win_7_sp1_ver)
+    {
+        if (!json_get_symbol_rva(drakvuf, profile_json, "?ScCreateServiceRecord@@YAKPEAGHPEAPEAU_SERVICE_RECORD@@@Z", &fn_srv_add) ||
+            !json_get_symbol_rva(drakvuf, profile_json, "?Add@DEFER_LIST@@QEAAXPEAU_SERVICE_RECORD@@@Z", &fn_srv_del))
+        {
+            PRINT_DEBUG("[DKOMMON] Failed to resolve symbols\n");
+            throw -1;
+        }
+    }
+    else
+    {
+        if (!json_get_symbol_rva(drakvuf, profile_json, "?Add@CServiceDatabase@@QEAAKPEAVCServiceRecord@@@Z", &fn_srv_add) ||
+            !json_get_symbol_rva(drakvuf, profile_json, "?Remove@CServiceDatabase@@QEAAKPEAVCServiceRecord@@@Z", &fn_srv_del))
+        {
+            PRINT_DEBUG("[DKOMMON] Failed to resolve symbols\n");
+            throw -1;
+        }
+    }
+    json_object_put(profile_json);
+
+    auto hook_usermode = [&](vmi_instance_t vmi, addr_t hook_addr, drakvuf_trap_t* trap, hook_cb_t cb) -> bool
+    {
+        trap->cb = cb;
+        trap->type = BREAKPOINT;
+        trap->data = (void*)this;
+        trap->breakpoint.lookup_type = LOOKUP_PID;
+        trap->breakpoint.addr_type = ADDR_VA;
+        trap->breakpoint.module = "services.exe";
+        trap->breakpoint.pid = srv_pid;
+        trap->breakpoint.addr = hook_addr;
+        return drakvuf_add_trap(drakvuf, trap);
+    };
+
+    if (!hook_usermode(vmi, fn_srv_add + srv_module_base, &srv_trap[0], add_service_cb))
+    {
+        PRINT_DEBUG("[DKOMMON] Failed to hook add_service fn\n");
+        return false;
+    }
+    if (!hook_usermode(vmi, fn_srv_del + srv_module_base, &srv_trap[1], delete_service_cb))
+    {
+        PRINT_DEBUG("[DKOMMON] Failed to hook delete_service fn\n");
+        drakvuf_remove_trap(drakvuf, &srv_trap[0], nullptr);
+        return false;
+    }
+    return true;
+}
+
 dkommon::dkommon(drakvuf_t drakvuf, const dkommon_config* config, output_format_t output)
     : pluginex(drakvuf, output), format(output), offsets(std::make_unique<size_t[]>(__OFFSET_MAX)), srv_pid(0), srv_module_base(0)
 {
@@ -521,64 +583,13 @@ dkommon::dkommon(drakvuf_t drakvuf, const dkommon_config* config, output_format_
     }
     register_driver_trap(this, bp);
 
-    auto hook_usermode = [&](vmi_instance_t vmi, addr_t hook_addr, drakvuf_trap_t* trap, hook_cb_t cb) -> bool
-    {
-        trap->cb = cb;
-        trap->type = BREAKPOINT;
-        trap->data = (void*)this;
-        trap->breakpoint.lookup_type = LOOKUP_PID;
-        trap->breakpoint.addr_type = ADDR_VA;
-        trap->breakpoint.module = "services.exe";
-        trap->breakpoint.pid = srv_pid;
-        trap->breakpoint.addr = hook_addr;
-        return drakvuf_add_trap(drakvuf, trap);
-    };
-
     vmi_lock_guard vmi(drakvuf);
     this->winver = vmi_get_win_buildnumber(vmi);
     // Before we procced with hooks from json-profile, make sure we can locate services database.
     if (srv_pid && config->services_profile && drakvuf_get_address_width(drakvuf) == 8 && find_services_db(vmi))
     {
-        // Only win7 sp1 x64 and win10 1803 x64 are supported
-        if (this->winver == win_7_sp1_ver || this->winver == win_10_1803_ver)
-        {
-            auto profile_json = json_object_from_file(config->services_profile);
-            if (profile_json)
-            {
-                addr_t fn_srv_add, fn_srv_del;
-                if (this->winver == win_7_sp1_ver)
-                {
-                    if (!json_get_symbol_rva(drakvuf, profile_json, "?ScCreateServiceRecord@@YAKPEAGHPEAPEAU_SERVICE_RECORD@@@Z", &fn_srv_add) ||
-                        !json_get_symbol_rva(drakvuf, profile_json, "?Add@DEFER_LIST@@QEAAXPEAU_SERVICE_RECORD@@@Z", &fn_srv_del))
-                    {
-                        PRINT_DEBUG("[DKOMMON] Failed to resolve symbols\n");
-                        throw -1;
-                    }
-                }
-                else
-                {
-                    if (!json_get_symbol_rva(drakvuf, profile_json, "?Add@CServiceDatabase@@QEAAKPEAVCServiceRecord@@@Z", &fn_srv_add) ||
-                        !json_get_symbol_rva(drakvuf, profile_json, "?Remove@CServiceDatabase@@QEAAKPEAVCServiceRecord@@@Z", &fn_srv_del))
-                    {
-                        PRINT_DEBUG("[DKOMMON] Failed to resolve symbols\n");
-                        throw -1;
-                    }
-                }
-                json_object_put(profile_json);
-                if (!hook_usermode(vmi, fn_srv_add + srv_module_base, &srv_trap[0], add_service_cb))
-                {
-                    PRINT_DEBUG("[DKOMMON] Failed to hook add_service fn\n");
-                    return;
-                }
-                if (!hook_usermode(vmi, fn_srv_del + srv_module_base, &srv_trap[1], delete_service_cb))
-                {
-                    PRINT_DEBUG("[DKOMMON] Failed to hook delete_service fn\n");
-                    drakvuf_remove_trap(drakvuf, &srv_trap[0], nullptr);
-                    return;
-                }
-            }
-        }
-        loaded_services = enumerate_services(vmi);
+        if (setup_usermode_service_hooks(vmi, config))
+            loaded_services = enumerate_services(vmi);
     }
 }
 

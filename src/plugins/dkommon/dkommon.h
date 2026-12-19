@@ -140,6 +140,9 @@ public:
     bool stop_impl() override;
     bool find_services_db(vmi_instance_t vmi);
     std::set<addr_t> enumerate_services(vmi_instance_t vmi);
+
+private:
+    bool setup_usermode_service_hooks(vmi_instance_t vmi, const dkommon_config* config);
 };
 
 #endif
