@@ -721,6 +721,26 @@ static bool dump_mmvad(drakvuf_t drakvuf, mmvad_info_t* mmvad,
     return false;
 }
 
+// Converts the UTF-8 contents of a unicode string into a wide string
+static std::wstring utf8_to_wstring(const unicode_string_t* us)
+{
+    std::wstring wstr;
+    if (!us || !us->contents)
+        return wstr;
+
+    // contents holds UTF-8 encoded characters, convert them to wide characters
+    guint32* ucs4 = g_utf8_to_ucs4(reinterpret_cast<const char*>(us->contents),
+            static_cast<glong>(us->length), nullptr, nullptr, nullptr);
+    if (!ucs4)
+        return wstr;
+
+    for (const guint32* c = ucs4; *c != 0; ++c)
+        wstr.push_back(static_cast<wchar_t>(*c));
+
+    g_free(ucs4);
+    return wstr;
+}
+
 static bool prepare_mdmp_header(drakvuf_t drakvuf, drakvuf_trap_info_t* info, procdump_ctx* ctx)
 {
     auto plugin = get_trap_plugin<procdump>(info);
@@ -730,19 +750,7 @@ static bool prepare_mdmp_header(drakvuf_t drakvuf, drakvuf_trap_info_t* info, pr
     bool is32bit = (drakvuf_get_page_mode(drakvuf) != VMI_PM_IA32E);
 
     unicode_string_t* csdversion_us = drakvuf_get_process_csdversion(drakvuf, info->attached_proc_data.base_addr);
-    std::wstring csdversion;
-    if (csdversion_us && csdversion_us->contents)
-    {
-        // contents holds UTF-8 encoded characters, convert them to wide characters
-        guint32* ucs4 = g_utf8_to_ucs4(reinterpret_cast<const char*>(csdversion_us->contents),
-                static_cast<glong>(csdversion_us->length), nullptr, nullptr, nullptr);
-        if (ucs4)
-        {
-            for (const guint32* c = ucs4; *c != 0; ++c)
-                csdversion.push_back(static_cast<wchar_t>(*c));
-            g_free(ucs4);
-        }
-    }
+    std::wstring csdversion = utf8_to_wstring(csdversion_us);
     vmi_free_unicode_str(csdversion_us);
 
     vector<struct mdmp_memory_descriptor64> memory_ranges;
