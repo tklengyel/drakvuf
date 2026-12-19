@@ -135,6 +135,92 @@ bool linux_syscalls::get_pt_regs_addr(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     return true;
 }
 
+namespace
+{
+
+// Appends the first nargs arguments passed via the legacy registers
+// used for 32 bit syscall argument passing.
+void append_legacy_register_args(std::vector<uint64_t>& arguments, int nargs, drakvuf_trap_info_t* info)
+{
+    if ( nargs > 0 )
+        arguments.push_back(info->regs->rbx);
+    if ( nargs > 1 )
+        arguments.push_back(info->regs->rcx);
+    if ( nargs > 2 )
+        arguments.push_back(info->regs->rdx);
+    if ( nargs > 3 )
+        arguments.push_back(info->regs->rsi);
+    if ( nargs > 4 )
+        arguments.push_back(info->regs->rdi);
+}
+
+// Appends the first nargs arguments taken from a pt_regs snapshot when
+// processing x32 syscalls. The order of the arguments is different, see
+// https://elixir.bootlin.com/linux/v5.10.166/source/arch/x86/include/asm/syscall_wrapper.h#L24
+void append_x32_pt_regs_args(std::vector<uint64_t>& arguments, int nargs, const size_t pt_regs[])
+{
+    if ( nargs > 0 )
+        arguments.push_back(pt_regs[PT_REGS_RBX]);
+    if ( nargs > 1 )
+        arguments.push_back(pt_regs[PT_REGS_RCX]);
+    if ( nargs > 2 )
+        arguments.push_back(pt_regs[PT_REGS_RDX]);
+    if ( nargs > 3 )
+        arguments.push_back(pt_regs[PT_REGS_RSI]);
+    if ( nargs > 4 )
+        arguments.push_back(pt_regs[PT_REGS_RDI]);
+    if ( nargs > 5 )
+        arguments.push_back(pt_regs[PT_REGS_RBP]);
+}
+
+// Appends the first nargs arguments taken from a pt_regs snapshot using the
+// standard calling convention for x64 syscalls.
+void append_x64_pt_regs_args(std::vector<uint64_t>& arguments, int nargs, const size_t pt_regs[])
+{
+    if ( nargs > 0 )
+        arguments.push_back(pt_regs[PT_REGS_RDI]);
+    if ( nargs > 1 )
+        arguments.push_back(pt_regs[PT_REGS_RSI]);
+    if ( nargs > 2 )
+        arguments.push_back(pt_regs[PT_REGS_RDX]);
+    if ( nargs > 3 )
+        arguments.push_back(pt_regs[PT_REGS_RCX]);
+    if ( nargs > 4 )
+        arguments.push_back(pt_regs[PT_REGS_R8]);
+    if ( nargs > 5 )
+        arguments.push_back(pt_regs[PT_REGS_R9]);
+}
+
+// Appends the first nargs arguments taken from a pt_regs snapshot.
+// Assume if it is not x32 syscall, then we will use the standard convention for x64
+void append_pt_regs_args(std::vector<uint64_t>& arguments, int nargs, const size_t pt_regs[], bool x32)
+{
+    if ( x32 )
+        append_x32_pt_regs_args(arguments, nargs, pt_regs);
+    else
+        append_x64_pt_regs_args(arguments, nargs, pt_regs);
+}
+
+// Appends the first nargs arguments passed directly via registers
+// in syscall context.
+void append_direct_register_args(std::vector<uint64_t>& arguments, int nargs, drakvuf_trap_info_t* info)
+{
+    if ( nargs > 0 )
+        arguments.push_back(info->regs->rdi);
+    if ( nargs > 1 )
+        arguments.push_back(info->regs->rsi);
+    if ( nargs > 2 )
+        arguments.push_back(info->regs->rdx);
+    if ( nargs > 3 )
+        arguments.push_back(info->regs->rcx);
+    if ( nargs > 4 )
+        arguments.push_back(info->regs->r8);
+    if ( nargs > 5 )
+        arguments.push_back(info->regs->r9);
+}
+
+} // namespace
+
 std::vector<uint64_t> linux_syscalls::build_arguments_buffer(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t pt_regs_addr, addr_t nr)
 {
     std::vector<uint64_t> arguments;
@@ -153,21 +239,17 @@ std::vector<uint64_t> linux_syscalls::build_arguments_buffer(drakvuf_t drakvuf, 
     // Now now, only support legacy syscall arg passing on 32 bit
     if ( 4 == this->register_size )
     {
-        if ( nargs > 0 )
-            arguments.push_back(info->regs->rbx);
-        if ( nargs > 1 )
-            arguments.push_back(info->regs->rcx);
-        if ( nargs > 2 )
-            arguments.push_back(info->regs->rdx);
-        if ( nargs > 3 )
-            arguments.push_back(info->regs->rsi);
-        if ( nargs > 4 )
-            arguments.push_back(info->regs->rdi);
+        append_legacy_register_args(arguments, nargs, info);
     }
     else if ( 8 == this->register_size )
     {
         // Support both calling conventions for 64 bit Linux syscalls
-        if (pt_regs_addr)
+        if (!pt_regs_addr)
+        {
+            // The args are passed directly via registers in sycall context
+            append_direct_register_args(arguments, nargs, info);
+        }
+        else
         {
             auto vmi = vmi_lock_guard(drakvuf);
             // The syscall args are passed via a struct pt_regs *, which is in %rdi upon entry
@@ -187,55 +269,8 @@ std::vector<uint64_t> linux_syscalls::build_arguments_buffer(drakvuf_t drakvuf, 
                 }
             }
 
-            // The order of the arguments is different when processing x32 syscalls
-            // https://elixir.bootlin.com/linux/v5.10.166/source/arch/x86/include/asm/syscall_wrapper.h#L24
             // Assume if it is not x32 syscall, then we will use the standard convention for x64
-            if ( params->type == SYSCALL_TYPE_LINUX_X32 )
-            {
-                if ( nargs > 0 )
-                    arguments.push_back(pt_regs[PT_REGS_RBX]);
-                if ( nargs > 1 )
-                    arguments.push_back(pt_regs[PT_REGS_RCX]);
-                if ( nargs > 2 )
-                    arguments.push_back(pt_regs[PT_REGS_RDX]);
-                if ( nargs > 3 )
-                    arguments.push_back(pt_regs[PT_REGS_RSI]);
-                if ( nargs > 4 )
-                    arguments.push_back(pt_regs[PT_REGS_RDI]);
-                if ( nargs > 5 )
-                    arguments.push_back(pt_regs[PT_REGS_RBP]);
-            }
-            else
-            {
-                if ( nargs > 0 )
-                    arguments.push_back(pt_regs[PT_REGS_RDI]);
-                if ( nargs > 1 )
-                    arguments.push_back(pt_regs[PT_REGS_RSI]);
-                if ( nargs > 2 )
-                    arguments.push_back(pt_regs[PT_REGS_RDX]);
-                if ( nargs > 3 )
-                    arguments.push_back(pt_regs[PT_REGS_RCX]);
-                if ( nargs > 4 )
-                    arguments.push_back(pt_regs[PT_REGS_R8]);
-                if ( nargs > 5 )
-                    arguments.push_back(pt_regs[PT_REGS_R9]);
-            }
-        }
-        else
-        {
-            // The args are passed directly via registers in sycall context
-            if ( nargs > 0 )
-                arguments.push_back(info->regs->rdi);
-            if ( nargs > 1 )
-                arguments.push_back(info->regs->rsi);
-            if ( nargs > 2 )
-                arguments.push_back(info->regs->rdx);
-            if ( nargs > 3 )
-                arguments.push_back(info->regs->rcx);
-            if ( nargs > 4 )
-                arguments.push_back(info->regs->r8);
-            if ( nargs > 5 )
-                arguments.push_back(info->regs->r9);
+            append_pt_regs_args(arguments, nargs, pt_regs, params->type == SYSCALL_TYPE_LINUX_X32);
         }
     }
 

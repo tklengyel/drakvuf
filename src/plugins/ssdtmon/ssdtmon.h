@@ -116,6 +116,9 @@ class ssdtmon: public pluginex
 {
 private:
     std::unique_ptr<libhook::ManualHook> register_mem_hook(hook_cb_t callback, addr_t pa);
+    void setup_win32k_service_hooks(drakvuf_t drakvuf, const ssdtmon_config* config);
+    void shadow_win32k_service_table(drakvuf_t drakvuf, vmi_pid_t gui_pid, addr_t w32pst_rva, addr_t w32psl_rva);
+    void setup_kernel_ssdt_tracking(drakvuf_t drakvuf);
 
 public:
     output_format_t format;
