@@ -108,6 +108,13 @@
 
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 static bool write_chunk_to_buffer(injector_t injector, x86_registers_t* regs, uint8_t* buf, size_t amount);
+static event_response_t allocate_virtual_memory(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t write_payload_to_memory(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t expand_environment(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t open_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t verify_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t transfer_file_chunk(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
+static event_response_t close_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info);
 
 event_response_t handle_writefile(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
@@ -117,148 +124,19 @@ event_response_t handle_writefile(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     switch (base_injector->step)
     {
         case STEP1: // allocate virtual memory
-        {
-            // save registers
-            memcpy(&injector->x86_saved_regs, info->regs, sizeof(x86_registers_t));
-
-            if (!setup_virtual_alloc_stack(injector, info->regs))
-            {
-                PRINT_DEBUG("Failed to setup virtual alloc for passing inputs!\n");
-                return cleanup(drakvuf, info);
-            }
-
-            info->regs->rip = injector->exec_func;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return allocate_virtual_memory(drakvuf, injector, info);
         case STEP2: // write payload to virtual memory
-        {
-            // any error checks?
-            PRINT_DEBUG("Writing to allocated virtual memory to allocate physical memory..\n");
-            injector->payload_addr = info->regs->rax;
-            PRINT_DEBUG("Payload is at: 0x%lx\n", injector->payload_addr);
-
-            if (!setup_memset_stack(injector, info->regs))
-            {
-                PRINT_DEBUG("Failed to setup memset stack for passing inputs!\n");
-                return cleanup(drakvuf, info);
-            }
-
-            info->regs->rip = injector->memset;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return write_payload_to_memory(drakvuf, injector, info);
         case STEP3: // expand env in memory
-        {
-            PRINT_DEBUG("Expanding shell...\n");
-            if (!setup_expand_env_stack(injector, info->regs))
-            {
-                PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
-                return cleanup(drakvuf, info);
-            }
-
-            info->regs->rip = injector->expand_env;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return expand_environment(drakvuf, injector, info);
         case STEP4: // open file handle
-        {
-            if (is_fun_error(drakvuf, info, "Failed to expand environment variables!\n"))
-                return cleanup(drakvuf, info);
-
-            PRINT_DEBUG("Env expand status: %lx\n", info->regs->rax);
-
-            if (info->regs->rax * 2 > FILE_BUF_SIZE)
-            {
-                PRINT_DEBUG("Env expand reported more than the buffer can carry.\n");
-                return VMI_EVENT_RESPONSE_NONE;
-            }
-
-            if (!setup_create_file(drakvuf, info))
-                return VMI_EVENT_RESPONSE_NONE;
-
-            info->regs->rip = injector->create_file;
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return open_file_handle(drakvuf, injector, info);
         case STEP5: // verify file handle and open host file
-        {
-            PRINT_DEBUG("File create result %lx\n", info->regs->rax);
-
-            if (is_fun_error(drakvuf, info, "Couldn't open guest file"))
-                return cleanup(drakvuf, info);
-
-            injector->file_handle = info->regs->rax;
-
-            if (!open_host_file(injector, "rb"))
-                return cleanup(drakvuf, info);
-
-            fall_through_step(base_injector, STEP6);
-        }
-        // fall through
+            return verify_file_handle(drakvuf, injector, info);
         case STEP6: // read chunk from host and write to guest
-        {
-            uint8_t buf[FILE_BUF_SIZE];
-            size_t amount;
-
-            if (is_fun_error(drakvuf, info, "Failed to write to the guest file"))
-                return cleanup(drakvuf, info);
-
-            PRINT_DEBUG("Writing file...\n");
-            amount = fread(buf + FILE_BUF_RESERVED, 1, FILE_BUF_SIZE - FILE_BUF_RESERVED, injector->host_file);
-            PRINT_DEBUG("Amount: %lx\n", amount);
-
-            if (ferror(injector->host_file))
-            {
-                fprintf(stderr, "Failed to read the chunk of file.\n");
-                return cleanup(drakvuf, info);
-            }
-
-            if (!amount)
-            {
-                // close if file has finished writing
-                PRINT_DEBUG("Finishing\n");
-
-                if (!setup_close_handle_stack(injector, info->regs, injector->file_handle))
-                {
-                    PRINT_DEBUG("Failed to setup stack for closing handle\n");
-                    return cleanup(drakvuf, info);
-                }
-
-                info->regs->rip = injector->close_handle;
-                return VMI_EVENT_RESPONSE_SET_REGISTERS;
-            }
-            else
-            {
-                PRINT_DEBUG("Writing...\n");
-
-                if (!write_chunk_to_buffer(injector, info->regs, buf + FILE_BUF_RESERVED, amount))
-                    return cleanup(drakvuf, info);
-
-                if (!setup_write_file_stack(injector, info->regs, amount))
-                {
-                    PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
-                    return cleanup(drakvuf, info);
-                }
-
-                info->regs->rip = injector->write_file;
-                return override_step(base_injector, STEP6, VMI_EVENT_RESPONSE_SET_REGISTERS);
-            }
-            break;
-        }
+            return transfer_file_chunk(drakvuf, injector, info);
         case STEP7: // close file handle
-        {
-            PRINT_DEBUG("Close handle RAX: 0x%lx\n", info->regs->rax);
-            fclose(injector->host_file);
-
-            if (is_fun_error(drakvuf, info, "Could not close File handle"))
-                return cleanup(drakvuf, info);
-
-            PRINT_DEBUG("File operation executed OK\n");
-            injector->rc = INJECTOR_SUCCEEDED;
-
-            drakvuf_remove_trap(drakvuf, info->trap, NULL);
-            drakvuf_interrupt(drakvuf, SIGINT);
-
-            memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
-            return VMI_EVENT_RESPONSE_SET_REGISTERS;
-        }
+            return close_file_handle(drakvuf, injector, info);
         default:
         {
             PRINT_DEBUG("Should not be here\n");
@@ -267,6 +145,157 @@ event_response_t handle_writefile(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     }
 
     return VMI_EVENT_RESPONSE_NONE;
+}
+
+static event_response_t allocate_virtual_memory(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    // save registers
+    memcpy(&injector->x86_saved_regs, info->regs, sizeof(x86_registers_t));
+
+    if (!setup_virtual_alloc_stack(injector, info->regs))
+    {
+        PRINT_DEBUG("Failed to setup virtual alloc for passing inputs!\n");
+        return cleanup(drakvuf, info);
+    }
+
+    info->regs->rip = injector->exec_func;
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
+static event_response_t write_payload_to_memory(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    if (is_fun_error(drakvuf, info, "Failed to allocate virtual memory!\n"))
+        return cleanup(drakvuf, info);
+
+    PRINT_DEBUG("Writing to allocated virtual memory to allocate physical memory..\n");
+    injector->payload_addr = info->regs->rax;
+    PRINT_DEBUG("Payload is at: 0x%lx\n", injector->payload_addr);
+
+    if (!setup_memset_stack(injector, info->regs))
+    {
+        PRINT_DEBUG("Failed to setup memset stack for passing inputs!\n");
+        return cleanup(drakvuf, info);
+    }
+
+    info->regs->rip = injector->memset;
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
+static event_response_t expand_environment(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    PRINT_DEBUG("Expanding shell...\n");
+    if (!setup_expand_env_stack(injector, info->regs))
+    {
+        PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
+        return cleanup(drakvuf, info);
+    }
+
+    info->regs->rip = injector->expand_env;
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
+static event_response_t open_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    if (is_fun_error(drakvuf, info, "Failed to expand environment variables!\n"))
+        return cleanup(drakvuf, info);
+
+    PRINT_DEBUG("Env expand status: %lx\n", info->regs->rax);
+
+    if (info->regs->rax * 2 > FILE_BUF_SIZE)
+    {
+        PRINT_DEBUG("Env expand reported more than the buffer can carry.\n");
+        return cleanup(drakvuf, info);
+    }
+
+    if (!setup_create_file(drakvuf, info))
+        return cleanup(drakvuf, info);
+
+    info->regs->rip = injector->create_file;
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
+}
+
+static event_response_t verify_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    PRINT_DEBUG("File create result %lx\n", info->regs->rax);
+
+    if (is_fun_error(drakvuf, info, "Couldn't open guest file"))
+        return cleanup(drakvuf, info);
+
+    injector->file_handle = info->regs->rax;
+
+    if (!open_host_file(injector, "rb"))
+        return cleanup(drakvuf, info);
+
+    fall_through_step(&injector->base_injector, STEP6);
+    return transfer_file_chunk(drakvuf, injector, info);
+}
+
+static event_response_t transfer_file_chunk(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    uint8_t buf[FILE_BUF_SIZE];
+    size_t amount;
+
+    if (is_fun_error(drakvuf, info, "Failed to write to the guest file"))
+        return cleanup(drakvuf, info);
+
+    PRINT_DEBUG("Writing file...\n");
+    amount = fread(buf + FILE_BUF_RESERVED, 1, FILE_BUF_SIZE - FILE_BUF_RESERVED, injector->host_file);
+    PRINT_DEBUG("Amount: %lx\n", amount);
+
+    if (ferror(injector->host_file))
+    {
+        fprintf(stderr, "Failed to read the chunk of file.\n");
+        return cleanup(drakvuf, info);
+    }
+
+    if (!amount)
+    {
+        // close if file has finished writing
+        PRINT_DEBUG("Finishing\n");
+
+        if (!setup_close_handle_stack(injector, info->regs, injector->file_handle))
+        {
+            PRINT_DEBUG("Failed to setup stack for closing handle\n");
+            return cleanup(drakvuf, info);
+        }
+
+        info->regs->rip = injector->close_handle;
+        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    }
+    else
+    {
+        PRINT_DEBUG("Writing...\n");
+
+        if (!write_chunk_to_buffer(injector, info->regs, buf + FILE_BUF_RESERVED, amount))
+            return cleanup(drakvuf, info);
+
+        if (!setup_write_file_stack(injector, info->regs, amount))
+        {
+            PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
+            return cleanup(drakvuf, info);
+        }
+
+        info->regs->rip = injector->write_file;
+        return override_step(&injector->base_injector, STEP6, VMI_EVENT_RESPONSE_SET_REGISTERS);
+    }
+}
+
+static event_response_t close_file_handle(drakvuf_t drakvuf, injector_t injector, drakvuf_trap_info_t* info)
+{
+    PRINT_DEBUG("Close handle RAX: 0x%lx\n", info->regs->rax);
+    fclose(injector->host_file);
+
+    if (is_fun_error(drakvuf, info, "Could not close File handle"))
+        return cleanup(drakvuf, info);
+
+    PRINT_DEBUG("File operation executed OK\n");
+    injector->rc = INJECTOR_SUCCEEDED;
+
+    drakvuf_remove_trap(drakvuf, info->trap, NULL);
+    drakvuf_interrupt(drakvuf, SIGINT);
+
+    memcpy(info->regs, &injector->x86_saved_regs, sizeof(x86_registers_t));
+    return VMI_EVENT_RESPONSE_SET_REGISTERS;
 }
 
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
