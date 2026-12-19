@@ -632,147 +632,12 @@ callbackmon::callbackmon(drakvuf_t drakvuf, const callbackmon_config* config, ou
     const size_t ptrsize   = drakvuf_get_address_width(drakvuf);
     const size_t fast_ref  = (ptrsize == 8 ? 15 : 7);
 
-    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, offsets.size(), offsets.data()))
-    {
-        PRINT_DEBUG("[CALLBACKMON] Failed to get kernel struct member offsets\n");
-        throw -1;
-    }
+    init_struct_offsets();
 
     vmi_lock_guard vmi(drakvuf);
-
-    if (!drakvuf_get_kernel_symbol_va(drakvuf, "ObTypeIndexTable", &ob_type_table_va) && (vmi_get_winver(vmi) != VMI_OS_WINDOWS_VISTA))
-    {
-        throw -1;
-    }
-
     const uint16_t ver = vmi_get_win_buildnumber(vmi);
 
-    auto get_ksymbol_va = [&](const char* symb) -> addr_t
-    {
-        addr_t rva = 0;
-        if (!drakvuf_get_kernel_symbol_rva(drakvuf, symb, &rva))
-            throw -1;
-        return rva + krnl_base;
-    };
-    // Linked list based callbacks
-    auto consume_callbacks = [&](const char* symb, const int64_t cb_off) -> std::vector<addr_t>
-    {
-        std::vector<addr_t> out;
-        addr_t head = get_ksymbol_va(symb);
-        addr_t entry = 0;
-        // Read flink entry
-        if (VMI_SUCCESS != vmi_read_addr_va(vmi, head, 4, &entry))
-            throw -1;
-        while (entry != head && entry)
-        {
-            addr_t callback = 0;
-            if (VMI_SUCCESS != vmi_read_addr_va(vmi, entry + cb_off, 4, &callback) ||
-                VMI_SUCCESS != vmi_read_addr_va(vmi, entry, 4, &entry))
-                throw -1;
-            if (callback) out.push_back(callback);
-        }
-        return out;
-    };
-    // Array based callbacks
-    auto consume_callbacks_ex = [&](const char* symb, const size_t count) -> std::vector<addr_t>
-    {
-        std::vector<addr_t> out;
-        addr_t cb_base = get_ksymbol_va(symb);
-
-        for (size_t i = 0; i < count; i++)
-        {
-            addr_t entry = 0, callback = 0;
-            if (VMI_SUCCESS != vmi_read_addr_va(vmi, cb_base + i * ptrsize, 4, &entry))
-                throw -1;
-
-            // Strip ref count
-            entry &= ~fast_ref;
-            if (!entry)
-                continue;
-
-            if (VMI_SUCCESS != vmi_read_addr_va(vmi, entry + ptrsize, 4, &callback))
-                throw -1;
-            out.push_back(callback);
-        }
-        return out;
-    };
-    // Extract IRP_MJ_SHUTDOWN from device objects
-    auto extract_cb = [&](std::vector<addr_t> devices) -> std::vector<addr_t>
-    {
-        constexpr size_t irp_mj_shutdown = 0x10;
-        for (auto& device : devices)
-        {
-            addr_t driver{};
-            if (VMI_SUCCESS != vmi_read_addr_va(vmi, device + offsets[DEVICE_OBJECT_DRIVER_OBJECT], 0, &driver) ||
-                VMI_SUCCESS != vmi_read_addr_va(vmi, driver + offsets[DRIVER_OBJECT_MAJOR_FUNCTION] + irp_mj_shutdown * ptrsize, 0, &device))
-                throw -1;
-        }
-        return devices;
-    };
-    // Extract PsWin32Callouts
-    auto consume_w32callouts = [&]() -> std::vector<addr_t>
-    {
-        std::vector<addr_t> out;
-        if (vmi_get_winver(vmi) == VMI_OS_WINDOWS_VISTA)
-        {
-            return get_win32_callouts_vista(vmi, callout_symbols, get_ksymbol_va);
-        }
-        else if (vmi_get_win_buildnumber(vmi) < win_8_1_ver)
-        {
-            return get_win32_callouts_pre_win81(vmi, callout_symbols, get_ksymbol_va);
-        }
-        else
-        {
-            return get_win32_callouts_win81_and_newer(vmi, get_ksymbol_va, ptrsize, fast_ref);
-        }
-    };
-    // Extract Wfp Callouts
-    auto consume_wfpcallouts = [&](const char* profile) -> std::vector<addr_t>
-    {
-        std::vector<addr_t> out;
-        // only Windows 7 sp1 x64 and Windows 10 1803 x64 currently supported
-        if (wfp_offsets.find(ver) == wfp_offsets.end() || !profile)
-            return {};
-        // Get gWfpGlobal RVA
-        auto profile_json = json_object_from_file(profile);
-        if (!profile_json)
-            throw -1;
-
-        addr_t gwfp_rva;
-        bool res = json_get_symbol_rva(drakvuf, profile_json, "gWfpGlobal", &gwfp_rva);
-        json_object_put(profile_json);
-        if (!res)
-            throw -1;
-
-        addr_t list_head;
-        if (VMI_SUCCESS != vmi_read_addr_ksym(vmi, "PsLoadedModuleList", &list_head))
-            throw -1;
-        addr_t netio_base;
-        if (!drakvuf_get_module_base_addr(drakvuf, list_head, "netio.sys", &netio_base))
-            throw -1;
-        addr_t gwfp;
-        if (VMI_SUCCESS != vmi_read_addr_va(vmi, netio_base + gwfp_rva, 4, &gwfp))
-            throw -1;
-
-        const auto& [callout_size, size_off, callout_off] = wfp_offsets.at(ver);
-        addr_t callout_base, callout_count;
-        // Read callout count and callout base address
-        if (VMI_SUCCESS != vmi_read_addr_va(vmi, gwfp + size_off, 4, &callout_count) ||
-            VMI_SUCCESS != vmi_read_addr_va(vmi, gwfp + callout_off, 4, &callout_base))
-            throw -1;
-
-        for (addr_t callout = callout_base; callout < callout_base + callout_count* callout_size; callout += callout_size)
-        {
-            addr_t cb1 = 0, cb2 = 0;
-            if (VMI_SUCCESS != vmi_read_addr_va(vmi, callout + 2 * ptrsize, 4, &cb1) ||
-                VMI_SUCCESS != vmi_read_addr_va(vmi, callout + 2 * ptrsize + ptrsize, 4, &cb2))
-                throw -1;
-
-            if (cb1) out.push_back(cb1);
-            if (cb2) out.push_back(cb2);
-        }
-        return out;
-    };
+    init_ob_type_table(vmi);
 
     if (config->ndis_profile && (ver == win_7_sp1_ver || ver == win_10_1803_ver))
     {
@@ -789,32 +654,194 @@ callbackmon::callbackmon(drakvuf_t drakvuf, const callbackmon_config* config, ou
         throw -1;
     }
 
-    this->process_cb   = consume_callbacks_ex("PspCreateProcessNotifyRoutine", get_cb_table_size(vmi, "process"));
-    this->thread_cb    = consume_callbacks_ex("PspCreateThreadNotifyRoutine",  get_cb_table_size(vmi, "thread"));
-    this->image_cb     = consume_callbacks_ex("PspLoadImageNotifyRoutine",     get_cb_table_size(vmi, "image"));
-    this->bugcheck_cb  = consume_callbacks("KeBugCheckCallbackListHead", 2 * ptrsize);
-    this->bcreason_cb  = consume_callbacks("KeBugCheckReasonCallbackListHead", 2 * ptrsize);
-    this->registry_cb  = consume_callbacks("CallbackListHead", 5 * ptrsize);
-    this->logon_cb     = consume_callbacks("SeFileSystemNotifyRoutinesHead", 1 * ptrsize);
-    this->power_cb     = consume_callbacks("PopRegisteredPowerSettingCallbacks", get_power_cb_offset(vmi));
-    this->shtdwn_cb    = extract_cb(consume_callbacks("IopNotifyShutdownQueueHead", 2 * ptrsize));
-    this->shtdwn_lst_cb= extract_cb(consume_callbacks("IopNotifyLastChanceShutdownQueueHead", 2 * ptrsize));
-    this->dbgprint_cb  = consume_callbacks("RtlpDebugPrintCallbackList", -2 * ptrsize);
-    this->fschange_cb  = consume_callbacks("IopFsNotifyChangeQueueHead", 3 * ptrsize);
-    this->drvreinit_cb = consume_callbacks("IopDriverReinitializeQueueHead", 3 * ptrsize);
-    this->drvreinit2_cb= consume_callbacks("IopBootDriverReinitializeQueueHead", 3 * ptrsize);
-    this->nmi_cb       = consume_callbacks("KiNmiCallbackListHead", 1 * ptrsize);
+    collect_notify_callbacks(vmi, krnl_base, ptrsize, fast_ref);
+    this->w32callouts = collect_win32_callouts(vmi, krnl_base, ptrsize, fast_ref);
+    this->wfpcallouts = collect_wfp_callouts(vmi, this->config.netio_profile, ver, ptrsize);
+
+    enumerate_driver_modules();
+    this->driver_hook = createSyscallHook("MiProcessLoaderEntry", &callbackmon::load_unload_cb);
+}
+
+void callbackmon::init_struct_offsets()
+{
+    if (!drakvuf_get_kernel_struct_members_array_rva(drakvuf, offset_names, offsets.size(), offsets.data()))
+    {
+        PRINT_DEBUG("[CALLBACKMON] Failed to get kernel struct member offsets\n");
+        throw -1;
+    }
+}
+
+void callbackmon::init_ob_type_table(vmi_instance_t vmi)
+{
+    if (!drakvuf_get_kernel_symbol_va(drakvuf, "ObTypeIndexTable", &ob_type_table_va) && (vmi_get_winver(vmi) != VMI_OS_WINDOWS_VISTA))
+    {
+        throw -1;
+    }
+}
+
+addr_t callbackmon::kernel_symbol_va(addr_t krnl_base, const char* symb)
+{
+    addr_t rva = 0;
+    if (!drakvuf_get_kernel_symbol_rva(drakvuf, symb, &rva))
+        throw -1;
+    return rva + krnl_base;
+}
+// Linked list based callbacks
+std::vector<addr_t> callbackmon::consume_linked_callbacks(vmi_instance_t vmi, addr_t krnl_base, const char* symb, const int64_t cb_off)
+{
+    std::vector<addr_t> out;
+    addr_t head = kernel_symbol_va(krnl_base, symb);
+    addr_t entry = 0;
+    // Read flink entry
+    if (VMI_SUCCESS != vmi_read_addr_va(vmi, head, 4, &entry))
+        throw -1;
+    while (entry != head && entry)
+    {
+        addr_t callback = 0;
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, entry + cb_off, 4, &callback) ||
+            VMI_SUCCESS != vmi_read_addr_va(vmi, entry, 4, &entry))
+            throw -1;
+        if (callback) out.push_back(callback);
+    }
+    return out;
+}
+
+// Array based callbacks
+std::vector<addr_t> callbackmon::consume_array_callbacks(vmi_instance_t vmi, addr_t krnl_base, const char* symb, const size_t count, const size_t ptrsize, const size_t fast_ref)
+{
+    std::vector<addr_t> out;
+    addr_t cb_base = kernel_symbol_va(krnl_base, symb);
+
+    for (size_t i = 0; i < count; i++)
+    {
+        addr_t entry = 0, callback = 0;
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, cb_base + i * ptrsize, 4, &entry))
+            throw -1;
+
+        // Strip ref count
+        entry &= ~fast_ref;
+        if (!entry)
+            continue;
+
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, entry + ptrsize, 4, &callback))
+            throw -1;
+        out.push_back(callback);
+    }
+    return out;
+}
+
+// Extract IRP_MJ_SHUTDOWN from device objects
+std::vector<addr_t> callbackmon::extract_shutdown_callbacks(vmi_instance_t vmi, const size_t ptrsize, std::vector<addr_t> devices)
+{
+    constexpr size_t irp_mj_shutdown = 0x10;
+    for (auto& device : devices)
+    {
+        addr_t driver{};
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, device + offsets[DEVICE_OBJECT_DRIVER_OBJECT], 0, &driver) ||
+            VMI_SUCCESS != vmi_read_addr_va(vmi, driver + offsets[DRIVER_OBJECT_MAJOR_FUNCTION] + irp_mj_shutdown * ptrsize, 0, &device))
+            throw -1;
+    }
+    return devices;
+}
+void callbackmon::collect_notify_callbacks(vmi_instance_t vmi, addr_t krnl_base, const size_t ptrsize, const size_t fast_ref)
+{
+    this->process_cb   = consume_array_callbacks(vmi, krnl_base, "PspCreateProcessNotifyRoutine", get_cb_table_size(vmi, "process"), ptrsize, fast_ref);
+    this->thread_cb    = consume_array_callbacks(vmi, krnl_base, "PspCreateThreadNotifyRoutine",  get_cb_table_size(vmi, "thread"),  ptrsize, fast_ref);
+    this->image_cb     = consume_array_callbacks(vmi, krnl_base, "PspLoadImageNotifyRoutine",     get_cb_table_size(vmi, "image"),   ptrsize, fast_ref);
+    this->bugcheck_cb  = consume_linked_callbacks(vmi, krnl_base, "KeBugCheckCallbackListHead", 2 * ptrsize);
+    this->bcreason_cb  = consume_linked_callbacks(vmi, krnl_base, "KeBugCheckReasonCallbackListHead", 2 * ptrsize);
+    this->registry_cb  = consume_linked_callbacks(vmi, krnl_base, "CallbackListHead", 5 * ptrsize);
+    this->logon_cb     = consume_linked_callbacks(vmi, krnl_base, "SeFileSystemNotifyRoutinesHead", 1 * ptrsize);
+    this->power_cb     = consume_linked_callbacks(vmi, krnl_base, "PopRegisteredPowerSettingCallbacks", get_power_cb_offset(vmi));
+    this->shtdwn_cb    = extract_shutdown_callbacks(vmi, ptrsize, consume_linked_callbacks(vmi, krnl_base, "IopNotifyShutdownQueueHead", 2 * ptrsize));
+    this->shtdwn_lst_cb= extract_shutdown_callbacks(vmi, ptrsize, consume_linked_callbacks(vmi, krnl_base, "IopNotifyLastChanceShutdownQueueHead", 2 * ptrsize));
+    this->dbgprint_cb  = consume_linked_callbacks(vmi, krnl_base, "RtlpDebugPrintCallbackList", -2 * ptrsize);
+    this->fschange_cb  = consume_linked_callbacks(vmi, krnl_base, "IopFsNotifyChangeQueueHead", 3 * ptrsize);
+    this->drvreinit_cb = consume_linked_callbacks(vmi, krnl_base, "IopDriverReinitializeQueueHead", 3 * ptrsize);
+    this->drvreinit2_cb= consume_linked_callbacks(vmi, krnl_base, "IopBootDriverReinitializeQueueHead", 3 * ptrsize);
+    this->nmi_cb       = consume_linked_callbacks(vmi, krnl_base, "KiNmiCallbackListHead", 1 * ptrsize);
     // This callback doesn't exist in Vista
     if (vmi_get_winver(vmi) != VMI_OS_WINDOWS_VISTA)
     {
-        this->priority_cb  = consume_callbacks_ex("IopUpdatePriorityCallbackRoutine", 8);
+        this->priority_cb  = consume_array_callbacks(vmi, krnl_base, "IopUpdatePriorityCallbackRoutine", 8, ptrsize, fast_ref);
     }
-    this->pnp_prof_cb  = consume_callbacks("PnpProfileNotifyList", 4 * ptrsize);
-    this->pnp_class_cb = consume_callbacks("PnpDeviceClassNotifyList", 5 * ptrsize);
-    this->emp_cb       = consume_callbacks("EmpCallbackListHead", -3 * ptrsize);
-    this->w32callouts  = consume_w32callouts();
-    this->wfpcallouts  = consume_wfpcallouts(this->config.netio_profile);
+    this->pnp_prof_cb  = consume_linked_callbacks(vmi, krnl_base, "PnpProfileNotifyList", 4 * ptrsize);
+    this->pnp_class_cb = consume_linked_callbacks(vmi, krnl_base, "PnpDeviceClassNotifyList", 5 * ptrsize);
+    this->emp_cb       = consume_linked_callbacks(vmi, krnl_base, "EmpCallbackListHead", -3 * ptrsize);
+}
 
+// Extract PsWin32Callouts
+std::vector<addr_t> callbackmon::collect_win32_callouts(vmi_instance_t vmi, addr_t krnl_base, const size_t ptrsize, const size_t fast_ref)
+{
+    auto get_ksymbol_va = [this, krnl_base](const char* symb) -> addr_t
+    {
+        return kernel_symbol_va(krnl_base, symb);
+    };
+
+    if (vmi_get_winver(vmi) == VMI_OS_WINDOWS_VISTA)
+    {
+        return get_win32_callouts_vista(vmi, callout_symbols, get_ksymbol_va);
+    }
+    else if (vmi_get_win_buildnumber(vmi) < win_8_1_ver)
+    {
+        return get_win32_callouts_pre_win81(vmi, callout_symbols, get_ksymbol_va);
+    }
+    else
+    {
+        return get_win32_callouts_win81_and_newer(vmi, get_ksymbol_va, ptrsize, fast_ref);
+    }
+}
+
+// Extract Wfp Callouts
+std::vector<addr_t> callbackmon::collect_wfp_callouts(vmi_instance_t vmi, const char* profile, const uint16_t ver, const size_t ptrsize)
+{
+    std::vector<addr_t> out;
+    // only Windows 7 sp1 x64 and Windows 10 1803 x64 currently supported
+    if (wfp_offsets.find(ver) == wfp_offsets.end() || !profile)
+        return {};
+    // Get gWfpGlobal RVA
+    auto profile_json = json_object_from_file(profile);
+    if (!profile_json)
+        throw -1;
+
+    addr_t gwfp_rva;
+    bool res = json_get_symbol_rva(drakvuf, profile_json, "gWfpGlobal", &gwfp_rva);
+    json_object_put(profile_json);
+    if (!res)
+        throw -1;
+
+    addr_t list_head;
+    if (VMI_SUCCESS != vmi_read_addr_ksym(vmi, "PsLoadedModuleList", &list_head))
+        throw -1;
+    addr_t netio_base;
+    if (!drakvuf_get_module_base_addr(drakvuf, list_head, "netio.sys", &netio_base))
+        throw -1;
+    addr_t gwfp;
+    if (VMI_SUCCESS != vmi_read_addr_va(vmi, netio_base + gwfp_rva, 4, &gwfp))
+        throw -1;
+
+    const auto& [callout_size, size_off, callout_off] = wfp_offsets.at(ver);
+    addr_t callout_base, callout_count;
+    // Read callout count and callout base address
+    if (VMI_SUCCESS != vmi_read_addr_va(vmi, gwfp + size_off, 4, &callout_count) ||
+        VMI_SUCCESS != vmi_read_addr_va(vmi, gwfp + callout_off, 4, &callout_base))
+        throw -1;
+
+    for (addr_t callout = callout_base; callout < callout_base + callout_count* callout_size; callout += callout_size)
+    {
+        addr_t cb1 = 0, cb2 = 0;
+        if (VMI_SUCCESS != vmi_read_addr_va(vmi, callout + 2 * ptrsize, 4, &cb1) ||
+            VMI_SUCCESS != vmi_read_addr_va(vmi, callout + 2 * ptrsize + ptrsize, 4, &cb2))
+            throw -1;
+
+        if (cb1) out.push_back(cb1);
+        if (cb2) out.push_back(cb2);
+    }
+    return out;
+}
+
+void callbackmon::enumerate_driver_modules()
+{
     drakvuf_enumerate_drivers(drakvuf, [](drakvuf_t drakvuf, const module_info_t* info, bool*, bool*, void* ctx)
     {
         static_cast<callbackmon*>(ctx)->drivers.push_back(
@@ -825,9 +852,68 @@ callbackmon::callbackmon(drakvuf_t drakvuf, const callbackmon_config* config, ou
         });
         return true;
     }, this);
-    this->driver_hook = createSyscallHook("MiProcessLoaderEntry", &callbackmon::load_unload_cb);
+}
+template<typename T>
+void callbackmon::report_callback_diffs(const std::vector<T>& previous, const std::vector<T>& current, const char* list_name)
+{
+    for (const auto& cb : current)
+        if (std::find(previous.begin(), previous.end(), cb) == previous.end())
+            report(drakvuf, list_name, cb, "Added");
+
+    for (const auto& cb : previous)
+        if (std::find(current.begin(), current.end(), cb) == current.end())
+            report(drakvuf, list_name, cb, "Removed");
 }
 
+void callbackmon::report_w32_callout_diffs(uint16_t winver, const std::vector<addr_t>& previous, const std::vector<addr_t>& current)
+{
+    if (winver < win_8_1_ver)
+    {
+        if (winver >= win_vista_ver && winver <= win_vista_sp2_ver)
+        {
+            // Some symbols had to be skipped for Vista
+            for (size_t i = 0; i < std::min(previous.size(), current.size()); i++)
+                if (previous[i] != current[i])
+                    report(drakvuf, callout_symbols[i], current[i], "Replaced");
+        }
+        else
+        {
+            for (size_t i = 0; i < callout_symbols.size(); i++)
+                if (previous[i] != current[i])
+                    report(drakvuf, callout_symbols[i], current[i], "Replaced");
+        }
+    }
+    else
+    {
+        if (previous[0] != current[0])
+            report(drakvuf, "PsWin32CallBack", current[0], "Replaced");
+    }
+}
+
+void callbackmon::report_ndis_modifications(const std::unordered_map<addr_t, protocol_cb_t>& previous, const std::unordered_map<addr_t, protocol_cb_t>& current)
+{
+    for (const auto& [prot_addr, callbacks] : previous)
+    {
+        if (current.find(prot_addr) == current.end())
+            continue;
+
+        const auto& curr_prot = current.at(prot_addr);
+
+        for (const auto& [openblk, cbs] : callbacks)
+        {
+            if (curr_prot.find(openblk) == curr_prot.end())
+                continue;
+
+            const auto& curr_openblk = curr_prot.at(openblk);
+
+            for (const auto& cb : cbs)
+            {
+                if (std::find(curr_openblk.begin(), curr_openblk.end(), cb) == curr_openblk.end())
+                    report(drakvuf, cb.first, cb.second, "Modified");
+            }
+        }
+    }
+}
 bool callbackmon::stop_impl()
 {
     std::unique_ptr<callbackmon> snapshot;
@@ -847,91 +933,36 @@ bool callbackmon::stop_impl()
         winver = vmi_get_win_buildnumber(vmi);
     }
 
-    auto check_callbacks = [&](const auto& previous, const auto& current, const auto& list_name)
-    {
-        auto walk_list = [&](const auto& previous, const auto& current, const auto& action)
-        {
-            for (const auto& cb : current)
-                if (std::find(previous.begin(), previous.end(), cb) == previous.end())
-                    report(drakvuf, list_name, cb, action);
-        };
-        walk_list(previous, current, "Added");
-        walk_list(current, previous, "Removed");
-    };
+    report_callback_diffs(this->process_cb,    snapshot->process_cb,    "ProcessNotify");
+    report_callback_diffs(this->thread_cb,     snapshot->thread_cb,     "ThreadNotify");
+    report_callback_diffs(this->image_cb,      snapshot->image_cb,      "ImageNotify");
+    report_callback_diffs(this->bugcheck_cb,   snapshot->bugcheck_cb,   "BugCheck");
+    report_callback_diffs(this->bcreason_cb,   snapshot->bcreason_cb,   "BugCheckReason");
+    report_callback_diffs(this->registry_cb,   snapshot->registry_cb,   "Registry");
+    report_callback_diffs(this->logon_cb,      snapshot->logon_cb,      "LogonSession");
+    report_callback_diffs(this->power_cb,      snapshot->power_cb,      "PowerSettings");
+    report_callback_diffs(this->shtdwn_cb,     snapshot->shtdwn_cb,     "Shutdown");
+    report_callback_diffs(this->shtdwn_lst_cb, snapshot->shtdwn_lst_cb, "ShutdownLast");
+    report_callback_diffs(this->dbgprint_cb,   snapshot->dbgprint_cb,   "DbgPrint");
+    report_callback_diffs(this->fschange_cb,   snapshot->fschange_cb,   "FsChange");
+    report_callback_diffs(this->drvreinit_cb,  snapshot->drvreinit_cb,  "DriverReinit");
+    report_callback_diffs(this->drvreinit2_cb, snapshot->drvreinit2_cb, "DriverReinitBoot");
+    report_callback_diffs(this->nmi_cb,        snapshot->nmi_cb,        "NMI");
+    report_callback_diffs(this->priority_cb,   snapshot->priority_cb,   "UpdatePriority");
+    report_callback_diffs(this->pnp_prof_cb,   snapshot->pnp_prof_cb,   "PnPProfile");
+    report_callback_diffs(this->pnp_class_cb,  snapshot->pnp_class_cb,  "PnPClass");
+    report_callback_diffs(this->emp_cb,        snapshot->emp_cb,        "EMP");
+    report_callback_diffs(this->wfpcallouts,   snapshot->wfpcallouts,   "WfpCallouts");
+    report_w32_callout_diffs(winver, this->w32callouts, snapshot->w32callouts);
+    report_ndis_modifications(this->ndis_protocol_cb, snapshot->ndis_protocol_cb);
 
-    auto check_callouts = [&](const auto& previous, const auto& current)
-    {
-        if (winver < win_8_1_ver)
-        {
-            if (winver >= win_vista_ver && winver <= win_vista_sp2_ver)
-            {
-                // Some symbols had to be skipped for Vista
-                for (size_t i = 0; i < std::min(previous.size(), current.size()); i++)
-                    if (previous[i] != current[i])
-                        report(drakvuf, callout_symbols[i], current[i], "Replaced");
-            }
-            else
-            {
-                for (size_t i = 0; i < callout_symbols.size(); i++)
-                    if (previous[i] != current[i])
-                        report(drakvuf, callout_symbols[i], current[i], "Replaced");
-            }
-        }
-        else
-        {
-            if (previous[0] != current[0])
-                report(drakvuf, "PsWin32CallBack", current[0], "Replaced");
-        }
-    };
+    compare_object_callbacks(snapshot);
+    compare_object_type_callbacks(snapshot);
+    return true;
+}
 
-    auto check_ndis_cbs = [&](const auto& previous, const auto& current)
-    {
-        for (const auto& [prot_addr, callbacks] : previous)
-        {
-            if (current.find(prot_addr) == current.end())
-                continue;
-
-            const auto& curr_prot = current.at(prot_addr);
-
-            for (const auto& [openblk, cbs] : callbacks)
-            {
-                if (curr_prot.find(openblk) == curr_prot.end())
-                    continue;
-
-                const auto& curr_openblk = curr_prot.at(openblk);
-
-                for (const auto& cb : cbs)
-                {
-                    if (std::find(curr_openblk.begin(), curr_openblk.end(), cb) == curr_openblk.end())
-                        report(drakvuf, cb.first, cb.second, "Modified");
-                }
-            }
-        }
-    };
-
-    check_callbacks(this->process_cb,   snapshot->process_cb,    "ProcessNotify");
-    check_callbacks(this->thread_cb,    snapshot->thread_cb,     "ThreadNotify");
-    check_callbacks(this->image_cb,     snapshot->image_cb,      "ImageNotify");
-    check_callbacks(this->bugcheck_cb,  snapshot->bugcheck_cb,   "BugCheck");
-    check_callbacks(this->bcreason_cb,  snapshot->bcreason_cb,   "BugCheckReason");
-    check_callbacks(this->registry_cb,  snapshot->registry_cb,   "Registry");
-    check_callbacks(this->logon_cb,     snapshot->logon_cb,      "LogonSession");
-    check_callbacks(this->power_cb,     snapshot->power_cb,      "PowerSettings");
-    check_callbacks(this->shtdwn_cb,    snapshot->shtdwn_cb,     "Shutdown");
-    check_callbacks(this->shtdwn_lst_cb, snapshot->shtdwn_lst_cb, "ShutdownLast");
-    check_callbacks(this->dbgprint_cb,  snapshot->dbgprint_cb,   "DbgPrint");
-    check_callbacks(this->fschange_cb,  snapshot->fschange_cb,   "FsChange");
-    check_callbacks(this->drvreinit_cb, snapshot->drvreinit_cb,  "DriverReinit");
-    check_callbacks(this->drvreinit2_cb, snapshot->drvreinit2_cb, "DriverReinitBoot");
-    check_callbacks(this->nmi_cb,       snapshot->nmi_cb,        "NMI");
-    check_callbacks(this->priority_cb,  snapshot->priority_cb,   "UpdatePriority");
-    check_callbacks(this->pnp_prof_cb,  snapshot->pnp_prof_cb,   "PnPProfile");
-    check_callbacks(this->pnp_class_cb, snapshot->pnp_class_cb,  "PnPClass");
-    check_callbacks(this->emp_cb,       snapshot->emp_cb,        "EMP");
-    check_callbacks(this->wfpcallouts,  snapshot->wfpcallouts,   "WfpCallouts");
-    check_callouts (this->w32callouts,  snapshot->w32callouts);
-    check_ndis_cbs (this->ndis_protocol_cb, snapshot->ndis_protocol_cb);
-
+void callbackmon::compare_object_callbacks(const std::unique_ptr<callbackmon>& snapshot)
+{
     for (const auto& past_object : this->object_cb)
     {
         const auto& new_object = std::find_if(snapshot->object_cb.begin(), snapshot->object_cb.end(),
@@ -942,10 +973,13 @@ bool callbackmon::stop_impl()
 
         if (new_object != snapshot->object_cb.end())
         {
-            check_callbacks(past_object.callbacks, new_object->callbacks, past_object.name.c_str());
+            report_callback_diffs(past_object.callbacks, new_object->callbacks, past_object.name.c_str());
         }
     }
+}
 
+void callbackmon::compare_object_type_callbacks(const std::unique_ptr<callbackmon>& snapshot)
+{
     for (const auto& past_object : this->object_type)
     {
         const auto& new_object = std::find_if(snapshot->object_type.begin(), snapshot->object_type.end(),
@@ -956,9 +990,8 @@ bool callbackmon::stop_impl()
 
         if (new_object != snapshot->object_type.end())
         {
-            check_callbacks(past_object.callbacks, new_object->callbacks, past_object.name.c_str());
-            check_callbacks(past_object.initializer, new_object->initializer, past_object.name.c_str());
+            report_callback_diffs(past_object.callbacks, new_object->callbacks, past_object.name.c_str());
+            report_callback_diffs(past_object.initializer, new_object->initializer, past_object.name.c_str());
         }
     }
-    return true;
 }

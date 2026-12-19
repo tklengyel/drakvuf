@@ -118,6 +118,24 @@ using protocol_cb_t = std::unordered_map<addr_t, std::vector<api_bind_t>>;
 
 class callbackmon : public pluginex
 {
+private:
+    void init_struct_offsets();
+    void init_ob_type_table(vmi_instance_t vmi);
+    addr_t kernel_symbol_va(addr_t krnl_base, const char* symb);
+    std::vector<addr_t> consume_linked_callbacks(vmi_instance_t vmi, addr_t krnl_base, const char* symb, int64_t cb_off);
+    std::vector<addr_t> consume_array_callbacks(vmi_instance_t vmi, addr_t krnl_base, const char* symb, size_t count, size_t ptrsize, size_t fast_ref);
+    std::vector<addr_t> extract_shutdown_callbacks(vmi_instance_t vmi, size_t ptrsize, std::vector<addr_t> devices);
+    void collect_notify_callbacks(vmi_instance_t vmi, addr_t krnl_base, size_t ptrsize, size_t fast_ref);
+    std::vector<addr_t> collect_win32_callouts(vmi_instance_t vmi, addr_t krnl_base, size_t ptrsize, size_t fast_ref);
+    std::vector<addr_t> collect_wfp_callouts(vmi_instance_t vmi, const char* profile, uint16_t ver, size_t ptrsize);
+    void enumerate_driver_modules();
+    template<typename T>
+    void report_callback_diffs(const std::vector<T>& previous, const std::vector<T>& current, const char* list_name);
+    void report_w32_callout_diffs(uint16_t winver, const std::vector<addr_t>& previous, const std::vector<addr_t>& current);
+    void report_ndis_modifications(const std::unordered_map<addr_t, protocol_cb_t>& previous, const std::unordered_map<addr_t, protocol_cb_t>& current);
+    void compare_object_callbacks(const std::unique_ptr<callbackmon>& snapshot);
+    void compare_object_type_callbacks(const std::unique_ptr<callbackmon>& snapshot);
+
 public:
     callbackmon(drakvuf_t drakvuf, const callbackmon_config* config, output_format_t output);
 
