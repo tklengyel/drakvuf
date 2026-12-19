@@ -105,6 +105,8 @@
 #ifndef EBPFMON_PRIVATE_H
 #define EBPFMON_PRIVATE_H
 
+#include <cstdint>
+
 typedef enum bpf_cmd
 {
     BPF_MAP_CREATE,
@@ -145,7 +147,7 @@ typedef enum bpf_cmd
     BPF_PROG_BIND_MAP,
 } bpf_cmd_t;
 
-static inline const char* bpf_cmd_to_str(bpf_cmd_t bpf_cmd)
+static inline const char* bpf_cmd_to_str(uint32_t bpf_cmd)
 {
     switch (bpf_cmd)
     {
@@ -260,7 +262,7 @@ typedef enum bpf_map_type
     BPF_MAP_TYPE_BLOOM_FILTER,
 } bpf_map_type_t;
 
-static inline const char* bpf_map_type_to_str(bpf_map_type_t bpf_map_type)
+static inline const char* bpf_map_type_to_str(uint32_t bpf_map_type)
 {
     switch (bpf_map_type)
     {
@@ -367,7 +369,7 @@ typedef enum bpf_prog_type
     BPF_PROG_TYPE_SYSCALL,
 } bpf_prog_type_t;
 
-static inline const char* bpf_prog_type_to_str(bpf_prog_type_t bpf_prog_type)
+static inline const char* bpf_prog_type_to_str(uint32_t bpf_prog_type)
 {
     switch (bpf_prog_type)
     {
@@ -488,7 +490,7 @@ typedef enum bpf_attach_type
 } bpf_attach_type_t;
 
 static inline const char*
-bpf_attach_type_to_str(bpf_attach_type_t bpf_attach_type)
+bpf_attach_type_to_str(uint32_t bpf_attach_type)
 {
     switch (bpf_attach_type)
     {

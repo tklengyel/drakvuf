@@ -108,7 +108,7 @@
 #include "ebpfmon.h"
 #include "private.h"
 
-static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bpf_cmd_t cmd, addr_t attr)
+static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint32_t cmd, addr_t attr)
 {
     auto vmi = vmi_lock_guard(drakvuf);
 
@@ -129,7 +129,7 @@ static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
                 PRINT_DEBUG("[EBPFMON] Failed to read map_type\n");
                 break;
             }
-            type = bpf_map_type_to_str((bpf_map_type_t)map_type);
+            type = bpf_map_type_to_str(map_type);
             break;
         case BPF_PROG_LOAD:
             uint32_t prog_type;
@@ -138,7 +138,7 @@ static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
                 PRINT_DEBUG("[EBPFMON] Failed to read prog_type\n");
                 break;
             }
-            type = bpf_prog_type_to_str((bpf_prog_type_t) prog_type);
+            type = bpf_prog_type_to_str(prog_type);
             break;
         case BPF_PROG_ATTACH:
         case BPF_PROG_DETACH:
@@ -151,18 +151,20 @@ static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
                 PRINT_DEBUG("[EBPFMON] Failed to read attach type\n");
                 break;
             }
-            type = bpf_attach_type_to_str((bpf_attach_type_t) attach_type);
+            type = bpf_attach_type_to_str(attach_type);
             break;
         }
         case BPF_PROG_QUERY:
         {
             uint32_t attach_type;
+            /* union bpf_attr::query has target_fd at offset 0 and attach_type at offset 4 */
+            ctx.addr = attr + 4;
             if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &attach_type))
             {
                 PRINT_DEBUG("[EBPFMON] Failed to read attach type\n");
                 break;
             }
-            type = bpf_attach_type_to_str((bpf_attach_type_t) attach_type);
+            type = bpf_attach_type_to_str(attach_type);
             break;
         }
         default:
@@ -174,7 +176,7 @@ static const char* bpf_attr_get_type(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 
 event_response_t ebpfmon::sys_bpf_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    bpf_cmd_t cmd = (bpf_cmd_t) drakvuf_get_function_argument(drakvuf, info, 1);
+    uint32_t cmd = static_cast<uint32_t>(drakvuf_get_function_argument(drakvuf, info, 1));
     addr_t attr = drakvuf_get_function_argument(drakvuf, info, 2);
 
 
