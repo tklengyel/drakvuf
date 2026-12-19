@@ -236,42 +236,102 @@ static bool get_active_mm_struct(drakvuf_t drakvuf, addr_t process_base, addr_t*
     return get_kernel_struct_field_pointer(drakvuf, process_base, TASK_STRUCT_ACTIVE_MMSTRUCT, mm_struct);
 }
 
-static void prepend_path(drakvuf_t drakvuf, addr_t path, addr_t root, GString* b)
+static bool get_path_endpoints(drakvuf_t drakvuf, addr_t path, addr_t root, addr_t* dentry, addr_t* vfsmnt,
+    addr_t* root_dentry, addr_t* root_mnt)
 {
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
         .dtb = drakvuf->kpgd,
         .addr = path + drakvuf->offsets[PATH_DENTRY]);
-    addr_t dentry;
-    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &dentry))
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, dentry))
     {
         PRINT_DEBUG("Can't get path->dentry from struct path\n");
-        return;
+        return false;
     }
 
     ctx.addr = path + drakvuf->offsets[PATH_MNT];
-    addr_t vfsmnt;
-    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &vfsmnt))
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, vfsmnt))
     {
         PRINT_DEBUG("Can't get path->mnt from struct path\n");
-        return;
+        return false;
     }
 
-    addr_t root_dentry;
     ctx.addr = root + drakvuf->offsets[PATH_DENTRY];
-    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &root_dentry))
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, root_dentry))
     {
         PRINT_DEBUG("Can't get root->dentry from root\n");
-        return;
+        return false;
     }
 
-    addr_t root_mnt;
     ctx.addr = root + drakvuf->offsets[PATH_MNT];
-    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &root_mnt))
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, root_mnt))
     {
         PRINT_DEBUG("Can't get root->mnt from root\n");
-        return;
+        return false;
     }
+
+    return true;
+}
+
+// Prepends the name of one dentry onto b and advances *dentry to its parent.
+// Returns false when the walk has to stop: reading a field failed, or the
+// dentry chain closed on itself, i.e. corrupted guest memory formed a cycle.
+static bool prepend_dentry_component(drakvuf_t drakvuf, addr_t vfsmnt, addr_t* dentry, GString* b)
+{
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = drakvuf->kpgd);
+
+    addr_t mnt_mnt_root;
+    ctx.addr = vfsmnt + drakvuf->offsets[VFSMOUNT_MNT_ROOT];
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &mnt_mnt_root))
+    {
+        PRINT_DEBUG("Can't read path->mnt->mnt_root from vfsmnt\n");
+        return false;
+    }
+
+    addr_t dentry_parent;
+    ctx.addr = *dentry + drakvuf->offsets[DENTRY_D_PARENT];
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &dentry_parent))
+    {
+        PRINT_DEBUG("Can't read path->dentry->d_parent\n");
+        return false;
+    }
+
+    // End of cycle
+    if (*dentry == mnt_mnt_root || *dentry == dentry_parent)
+        return false;
+
+    addr_t qname_addr;
+    ctx.addr = *dentry + drakvuf->offsets[DENTRY_D_NAME] + drakvuf->offsets[QSTR_NAME];
+    if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &qname_addr))
+    {
+        PRINT_DEBUG("Can't read path->dentry->qstr->name pointer\n");
+        return false;
+    }
+
+    ctx.addr = qname_addr;
+    gchar* res = vmi_read_str(drakvuf->vmi, &ctx);
+    if (!res)
+    {
+        PRINT_DEBUG("Can't read path->dentry->qstr->name string\n");
+        return false;
+    }
+
+    g_string_prepend(b, res);
+    g_string_prepend(b, "/");
+
+    g_free(res);
+
+    *dentry = dentry_parent;
+    return true;
+}
+
+static void prepend_path(drakvuf_t drakvuf, addr_t path, addr_t root, GString* b)
+{
+    addr_t dentry, vfsmnt, root_dentry, root_mnt;
+    if (!get_path_endpoints(drakvuf, path, root, &dentry, &vfsmnt, &root_dentry, &root_mnt))
+        return;
 
     // Corrupted guest memory can form cyclic dentry->d_parent chains.
     // Without these caps the walk would loop forever, repeatedly prepending
@@ -286,56 +346,8 @@ static void prepend_path(drakvuf_t drakvuf, addr_t path, addr_t root, GString* b
             return;
         }
 
-        addr_t mnt_mnt_root;
-        ctx.addr = vfsmnt + drakvuf->offsets[VFSMOUNT_MNT_ROOT];
-        if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &mnt_mnt_root))
-        {
-            PRINT_DEBUG("Can't read path->mnt->mnt_root from vfsmnt\n");
+        if (!prepend_dentry_component(drakvuf, vfsmnt, &dentry, b))
             return;
-        }
-
-        addr_t dentry_parent;
-        ctx.addr = dentry + drakvuf->offsets[DENTRY_D_PARENT];
-        if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &dentry_parent))
-        {
-            PRINT_DEBUG("Can't read path->dentry->d_parent\n");
-            return;
-        }
-
-        // End of cycle
-        if (dentry == mnt_mnt_root || dentry == dentry_parent)
-            break;
-
-        addr_t qname_addr;
-        ctx.addr = dentry + drakvuf->offsets[DENTRY_D_NAME] + drakvuf->offsets[QSTR_NAME];
-        if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &qname_addr))
-        {
-            PRINT_DEBUG("Can't read path->dentry->qstr->name pointer\n");
-            return;
-        }
-
-        ctx.addr = qname_addr;
-        gchar* res = vmi_read_str(drakvuf->vmi, &ctx);
-        if (!res)
-        {
-            PRINT_DEBUG("Can't read path->dentry->qstr->name string\n");
-            return;
-        }
-
-        g_string_prepend(b, res);
-        g_string_prepend(b, "/");
-
-        g_free(res);
-
-        addr_t parent;
-        ctx.addr = dentry + drakvuf->offsets[DENTRY_D_PARENT];
-        if (VMI_FAILURE == vmi_read_addr(drakvuf->vmi, &ctx, &parent))
-        {
-            PRINT_DEBUG("Can't read path->dentry->d_parent\n");
-            return;
-        }
-
-        dentry = parent;
     }
 }
 
