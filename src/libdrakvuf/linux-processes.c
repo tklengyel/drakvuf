@@ -555,6 +555,15 @@ static bool linux_get_pid_ns(drakvuf_t drakvuf, addr_t process_base, addr_t* ns)
     return linux_get_ns_of_pid(drakvuf, thread_pid, ns);
 }
 
+static bool linux_kernel_version_at_least_4_19(const kernel_version_t* version)
+{
+    if (version->major > 4)
+        return true;
+    if (version->major < 4)
+        return false;
+    return version->minor >= 19;
+}
+
 /*
  * get process group id
  * by default return zero: https://elixir.bootlin.com/linux/v6.5.7/source/kernel/pid.c#L475
@@ -565,7 +574,7 @@ bool linux_get_process_pgid(drakvuf_t drakvuf, addr_t process_base, uint32_t* pg
     const kernel_version_t* version = linux_get_kernel_version_from_process(drakvuf, process_base);
     if (!version)
         return false;
-    if (version->major < 4 || (version->major == 4 && version->minor < 19))
+    if (!linux_kernel_version_at_least_4_19(version))
     {
         PRINT_DEBUG("Failed to extract PGID (unsupported kernel version)\n");
         return false;
