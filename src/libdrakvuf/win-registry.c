@@ -204,9 +204,16 @@ static gchar* win_reg_keybody_path( drakvuf_t drakvuf, drakvuf_trap_info_t* info
     if ( ( vmi_status == VMI_SUCCESS ) && p_key_control_block )
     {
         GSList* key_path_list = NULL ;
+        /* Limit parent chain walk to prevent infinite loops / unbounded allocations
+         * on corrupted keys with cyclic ParentKcb pointers */
+        const unsigned int max_parent_depth = 512;
+        unsigned int depth = 0;
 
         while ( ( vmi_status == VMI_SUCCESS ) && p_key_control_block )
         {
+            if ( ++depth > max_parent_depth )
+                break;
+
             char* key_path = win_reg_keycontrolblock_path( drakvuf, info, p_key_control_block );
             if ( !key_path )
                 break;
@@ -235,7 +242,13 @@ static gchar* win_reg_keybody_path( drakvuf_t drakvuf, drakvuf_trap_info_t* info
                 g_free(key_path);
 
             ctx.addr = p_key_control_block + drakvuf->offsets[ CM_KEY_PARENTKCB ] ;
-            vmi_status = vmi_read_addr( vmi, &ctx, &p_key_control_block );
+
+            addr_t next_p_key_control_block = 0;
+            vmi_status = vmi_read_addr( vmi, &ctx, &next_p_key_control_block );
+            if ( next_p_key_control_block == p_key_control_block )
+                break;
+
+            p_key_control_block = next_p_key_control_block;
         }
 
         if ( key_path_list )
