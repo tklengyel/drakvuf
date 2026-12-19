@@ -336,6 +336,8 @@ struct drakvuf
      * same address in the meantime reuses it (no remap, no write).
      */
     uint32_t lazy_disarm_hits;
+
+    struct qmp* qmp; /* our connection to a QMP monitor of the device model, NULL without one (qmp.c) */
 };
 
 /* The longest x86 instruction is 15 bytes */

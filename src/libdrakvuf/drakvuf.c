@@ -111,6 +111,7 @@
 #include "libdrakvuf.h"
 #include "private.h"
 #include "json-profile.h"
+#include "qmp.h"
 
 #ifdef DRAKVUF_DEBUG
 bool verbose = 0;
@@ -146,6 +147,8 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
             " %d s of their last call\n", drakvuf->chains_expired, DRAKVUF_CHAIN_TTL_SEC);
 
     drakvuf_lock_and_get_vmi(drakvuf);
+
+    qmp_close(drakvuf);
 
     if (drakvuf->vmi)
         close_vmi(drakvuf);
