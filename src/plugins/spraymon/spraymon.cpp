@@ -186,12 +186,14 @@ event_response_t spraymon::hook_setwin32process_cb(drakvuf_t drakvuf, drakvuf_tr
     if (!drakvuf_get_process_pid(drakvuf, process, &pid))
     {
         PRINT_DEBUG("[SPRAYMON] Failed to get process PID");
+        g_free(const_cast<char*>(process_name));
         return VMI_EVENT_RESPONSE_NONE;
     }
 
     if (!get_counters(drakvuf, process, pid, &gdi_max_count, &usr_max_count))
     {
         PRINT_DEBUG("[SPRAYMON] (fail) Process name -> %s\n", process_name);
+        g_free(const_cast<char*>(process_name));
         return VMI_EVENT_RESPONSE_NONE;
     }
 
@@ -253,6 +255,7 @@ spraymon::spraymon(drakvuf_t drakvuf, const spraymon_config* config,
     )
     {
         PRINT_DEBUG("[SPRAYMON] Failed to win32k members offsets.\n");
+        json_object_put(win32k_profile);
         throw -1;
     }
     json_object_put(win32k_profile);
