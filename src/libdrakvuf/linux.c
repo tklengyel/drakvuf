@@ -121,6 +121,9 @@
 
 addr_t linux_get_function_argument(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t narg)
 {
+    if (narg == 0)
+        return 0;
+
     switch (narg)
     {
         case 1:
@@ -140,7 +143,7 @@ addr_t linux_get_function_argument(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
         .dtb = info->regs->cr3,
-        .addr = info->regs->rsp + narg * 8
+        .addr = info->regs->rsp + (narg - 6) * 8
     );
 
     uint64_t ret;
