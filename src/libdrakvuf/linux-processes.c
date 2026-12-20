@@ -860,6 +860,11 @@ bool linux_get_current_process_environ(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     {
         gchar* var_str = (char*)((uint64_t)buffer + offset);
         gchar** var_kv = g_strsplit(var_str, "=", 2);
+        if (!var_kv || !var_kv[0] || !var_kv[1])
+        {
+            g_strfreev(var_kv);
+            continue;
+        }
         g_hash_table_insert(*environ, g_strdup(var_kv[0]), g_strdup(var_kv[1]));
         g_strfreev(var_kv);
     }
