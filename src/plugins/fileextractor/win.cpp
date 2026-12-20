@@ -864,6 +864,7 @@ win_fileextractor::error win_fileextractor::dispatch_mapview(
         msg << "ZwMapViewOfSection failed with status 0x"
             << std::hex << info->regs->rax;
         print_extraction_failure(info, task.filename, msg.str());
+        return error::error;
     }
     else
     {
@@ -1789,7 +1790,7 @@ uint64_t win_fileextractor::make_task_id(task_t& task)
 
 void win_fileextractor::free_pool(addr_t va)
 {
-    for (auto pool: pools)
+    for (auto& pool: pools)
         if (va == pool.first)
         {
             pool.second = true;
@@ -1799,7 +1800,7 @@ void win_fileextractor::free_pool(addr_t va)
 
 addr_t win_fileextractor::find_pool()
 {
-    for (auto pool: pools)
+    for (auto& pool: pools)
         if (pool.second)
         {
             pool.second = false;
