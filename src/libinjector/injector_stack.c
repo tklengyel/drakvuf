@@ -157,17 +157,29 @@ static addr_t place_string_on_stack_32(vmi_instance_t vmi, x86_registers_t* regs
     // this string has to be aligned as well!
     addr -= len + string_align - (len % string_align);
 
+    // Copy the string into a zero-initialized buffer so that vmi_write()
+    // never reads past the host allocation (str has only str_len + 1 bytes).
+    void* buf = g_try_malloc0(len);
+    if (!buf)
+    {
+        PRINT_DEBUG("Could not allocate buffer\n");
+        return 0;
+    }
+    memcpy(buf, str, str_len);
+
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
         .dtb = regs->cr3,
         .addr = addr
     );
 
-    if (VMI_FAILURE == vmi_write(vmi, &ctx, len, (void*) str, NULL))
+    if (VMI_FAILURE == vmi_write(vmi, &ctx, len, buf, NULL))
     {
         PRINT_DEBUG("Could not place string(%s) on stack\n", (char*)str);
+        g_free(buf);
         return 0;
     }
+    g_free(buf);
 
     return addr;
 }
