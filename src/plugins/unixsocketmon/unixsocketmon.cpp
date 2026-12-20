@@ -225,7 +225,7 @@ event_response_t unixsocketmon::sock_send_msg_cb(drakvuf_t drakvuf, drakvuf_trap
         .encoding = "UTF-8"
     };
 
-    unicode_string_t out;
+    unicode_string_t out = {};
     status_t rc = vmi_convert_str_encoding(&msg, &out, "UTF-8");
 
     if (VMI_FAILURE == rc || !is_printable_string(message))
@@ -245,7 +245,8 @@ event_response_t unixsocketmon::sock_send_msg_cb(drakvuf_t drakvuf, drakvuf_trap
         );
     }
 
-    g_free(out.contents);
+    if (out.contents)
+        g_free(out.contents);
 
     return VMI_EVENT_RESPONSE_NONE;
 }
