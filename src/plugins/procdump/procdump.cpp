@@ -868,6 +868,58 @@ static event_response_t terminate_process_cb2(drakvuf_t drakvuf,
         return detach(drakvuf, info, ctx);
 }
 
+// Marks the pid as terminating and returns true if a dump has already been
+// started (or finished) for it -- in that case no new dump may be started.
+static bool mark_terminating(drakvuf_t drakvuf, procdump* plugin, vmi_pid_t pid,
+    uint32_t tid)
+{
+    auto it = plugin->terminating.find(pid);
+    if (it != plugin->terminating.end())
+    {
+        if (!it->second)
+        {
+            // TODO Check if this line could be reached (look "detach" function)
+            plugin->terminating.erase(pid);
+            plugin->terminated_processes->insert_or_assign(pid, true);
+            if (plugin->terminating.empty() && plugin->is_stopping())
+                drakvuf_interrupt(drakvuf, 1);
+        }
+
+        return true;
+    }
+
+    plugin->terminating[pid] = tid;
+    plugin->terminated_processes->insert_or_assign(pid, false);
+    return false;
+}
+
+// Starts the process dump once the return-location trap has been installed:
+// with an available pool the remaining VADs are dumped straight into stage
+// 2, otherwise the pool allocation is injected. Returns
+// VMI_EVENT_RESPONSE_NONE when the event is done, otherwise finalizes via
+// detach().
+static event_response_t start_process_dump(drakvuf_t drakvuf,
+    drakvuf_trap_info_t* info, procdump_ctx* ctx)
+{
+    if (ctx->pool)
+    {
+        // dump_next_vads -> complete_stage1 restores the registers through
+        // drakvuf_set_registers within this event: asking for another change
+        // here would be refused and drop the fresh stage-2 trap
+        if (dump_next_vads(drakvuf, info, ctx))
+            return VMI_EVENT_RESPONSE_NONE;
+    }
+    else if (inject_allocate_pool(drakvuf, info, ctx))
+    {
+        ctx->target_rsp = ctx->regs.rsp;
+        // The event's first register change starts the injected call
+        if (DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
+            return VMI_EVENT_RESPONSE_NONE;
+    }
+
+    return detach(drakvuf, info, ctx);
+}
+
 static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info)
 {
@@ -890,25 +942,8 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     // The callback could be called if other thread invokes NtTerminateProcess
     // or as a return path from injected function.
     // In both cases we should not starting process dump again.
-    auto it = plugin->terminating.find(info->attached_proc_data.pid);
-    if (it != plugin->terminating.end())
-    {
-        if (!it->second)
-        {
-            // TODO Check if this line could be reached (look "detach" function)
-            plugin->terminating.erase(info->attached_proc_data.pid);
-            plugin->terminated_processes->insert_or_assign(info->attached_proc_data.pid, true);
-            if (plugin->terminating.empty() && plugin->is_stopping())
-                drakvuf_interrupt(drakvuf, 1);
-        }
-
+    if (mark_terminating(drakvuf, plugin, info->attached_proc_data.pid, info->attached_proc_data.tid))
         return VMI_EVENT_RESPONSE_NONE;
-    }
-    else
-    {
-        plugin->terminating[info->attached_proc_data.pid] = info->attached_proc_data.tid;
-        plugin->terminated_processes->insert_or_assign(info->attached_proc_data.pid, false);
-    }
 
     // TODO Move into constructor
     auto ctx = new procdump_ctx;
@@ -969,34 +1004,16 @@ static event_response_t terminate_process_cb(drakvuf_t drakvuf,
     ctx->bp->breakpoint.addr = info->regs->rip;
     ctx->bp->ttl = drakvuf_get_limited_traps_ttl(drakvuf);
     ctx->bp->ah_cb = nullptr;
-    if (drakvuf_add_trap(drakvuf, ctx->bp))
-    {
-        plugin->traps = g_slist_prepend(plugin->traps, ctx->bp);
-
-        if (ctx->pool)
-        {
-            // dump_next_vads -> complete_stage1 restores the registers through
-            // drakvuf_set_registers within this event: asking for another change
-            // here would be refused and drop the fresh stage-2 trap
-            if (dump_next_vads(drakvuf, info, ctx))
-                return VMI_EVENT_RESPONSE_NONE;
-        }
-        else if (inject_allocate_pool(drakvuf, info, ctx))
-        {
-            ctx->target_rsp = ctx->regs.rsp;
-            // The event's first register change starts the injected call
-            if (DRAKVUF_MUTATE_OK == drakvuf_set_registers(drakvuf, info, &ctx->regs))
-                return VMI_EVENT_RESPONSE_NONE;
-        }
-    }
-    else
+    if (!drakvuf_add_trap(drakvuf, ctx->bp))
     {
         PRINT_DEBUG("[PROCDUMP] Failed to trap return location of injected "
             "function call @ 0x%lx!\n",
             ctx->bp->breakpoint.addr);
+        return detach(drakvuf, info, ctx);
     }
 
-    return detach(drakvuf, info, ctx);
+    plugin->traps = g_slist_prepend(plugin->traps, ctx->bp);
+    return start_process_dump(drakvuf, info, ctx);
 }
 
 procdump::procdump(drakvuf_t drakvuf, const procdump_config* config,
