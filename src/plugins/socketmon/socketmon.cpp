@@ -127,6 +127,7 @@
 
 #include <byteswap.h>
 
+#include <memory>
 #include <string>
 #include <iostream>
 #include <cassert>
@@ -884,8 +885,8 @@ static event_response_t usermode_hook_cb(drakvuf_t drakvuf, drakvuf_trap_info* i
     {
         if (plugin->pm == VMI_PM_IA32E)
             trap_DnsQueryExW_x64_cb(drakvuf, info);
-
-        trap_DnsQueryExW_x86_cb(drakvuf, info);
+        else
+            trap_DnsQueryExW_x86_cb(drakvuf, info);
     }
 
     return VMI_EVENT_RESPONSE_NONE;
@@ -947,7 +948,7 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
     if (this->build.version == VMI_OS_WINDOWS_7)
     {
         wanted_hooks.add_hook(plugin_target_config_entry_t("dnsapi.dll", "DnsQueryExW", log, std::vector<std::unique_ptr<ArgumentPrinter>>()));
-        wanted_hooks.add_hook(plugin_target_config_entry_t("dnsapi.dll", "DnsQueryA", log, std::vector<std::unique_ptr<ArgumentPrinter>>()));
+        wanted_hooks.add_hook(plugin_target_config_entry_t("dnsapi.dll", "DnsQueryExA", log, std::vector<std::unique_ptr<ArgumentPrinter>>()));
     }
 
     if (this->build.version >= VMI_OS_WINDOWS_8)
@@ -963,7 +964,7 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
     };
     drakvuf_register_usermode_callback(drakvuf, &reg);
 
-    json_object* tcpip_profile_json = json_object_from_file(c->tcpip_profile);
+    std::unique_ptr<json_object, decltype(&json_object_put)> tcpip_profile_json(json_object_from_file(c->tcpip_profile), &json_object_put);
     if (!tcpip_profile_json)
     {
         PRINT_DEBUG("Socketmon plugin fails to load JSON debug info for tcpip.sys\n");
@@ -1001,10 +1002,8 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
 
     auto tcp_hook = tcpe_cb == tcp_tcb_cb ? "TcpCreateAndConnectTcbRateLimitComplete" : "TcpCreateAndConnectTcbComplete";
 
-    register_tcpip_trap(drakvuf, tcpip_profile_json, tcp_hook, &this->tcpip_trap[0], tcpe_cb);
-    register_tcpip_trap(drakvuf, tcpip_profile_json, "UdpSendMessages", &this->tcpip_trap[1], udp_send_cb);
-
-    json_object_put(tcpip_profile_json);
+    register_tcpip_trap(drakvuf, tcpip_profile_json.get(), tcp_hook, &this->tcpip_trap[0], tcpe_cb);
+    register_tcpip_trap(drakvuf, tcpip_profile_json.get(), "UdpSendMessages", &this->tcpip_trap[1], udp_send_cb);
 }
 
 socketmon::~socketmon()
