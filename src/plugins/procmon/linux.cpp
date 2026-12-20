@@ -402,6 +402,15 @@ event_response_t linux_procmon::send_signal_cb(drakvuf_t drakvuf, drakvuf_trap_i
 
     // Create new trap for return callback
     auto hook = this->createReturnHook<send_signal_data>(info, &linux_procmon::send_signal_ret_cb, info->trap->name);
+    if (!hook)
+    {
+        g_free(const_cast<char*>(target_proc_data.name));
+        g_free(target_thread_name);
+        g_free(current_thread_name);
+        PRINT_DEBUG("[PROCMON] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<send_signal_data>(hook->trap_);
 
     // Save data about current process
@@ -483,6 +492,12 @@ event_response_t linux_procmon::kernel_clone_cb(drakvuf_t drakvuf, drakvuf_trap_
     }
 
     auto hook = this->createReturnHook<kernel_clone_data>(info, &linux_procmon::kernel_clone_ret_cb, info->trap->name);
+    if (!hook)
+    {
+        PRINT_DEBUG("[PROCMON] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<kernel_clone_data>(hook->trap_);
 
     params->flags = flags;
@@ -633,6 +648,12 @@ event_response_t linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
      */
 
     auto hook = this->createReturnHook<execve_data>(info, &linux_procmon::execve_ret_cb, info->trap->name);
+    if (!hook)
+    {
+        PRINT_DEBUG("[PROCMON] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<execve_data>(hook->trap_);
 
     // We save information about the current process before replacement

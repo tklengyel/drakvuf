@@ -174,6 +174,12 @@ void win_fileextractor::createfile_cb_impl(drakvuf_t,
 {
     auto hook = createReturnHook<createfile_result_t>(info,
             &win_fileextractor::createfile_ret_cb);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILEEXTRACTOR] Failed to hook the return of the call\n");
+        return;
+    }
+
     auto params = libhook::GetTrapParams<createfile_result_t>(hook->trap_);
     params->handle = handle;
     params->append = append;
@@ -488,6 +494,12 @@ void win_fileextractor::writefile_cb_impl(drakvuf_t,
     // return hook setup
     auto hook = createReturnHook<writefile_result_t>(info,
             &win_fileextractor::writefile_ret_cb);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILEEXTRACTOR] Failed to hook the return of the call\n");
+        return;
+    }
+
     auto params = libhook::GetTrapParams<writefile_result_t>(hook->trap_);
 
     params->len = len;

@@ -1860,6 +1860,18 @@ static void add_trap_to_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap, stru
             GSIZE_TO_POINTER(current_gfn), traps);
 }
 
+/* The record of a new shadow page, NULL when the domain already has MAX_SHADOW_PAGES of them */
+static struct remapped_gfn* alloc_remapped_gfn(drakvuf_t drakvuf)
+{
+    if ( g_hash_table_size(drakvuf->remapped_gfns) >= MAX_SHADOW_PAGES )
+    {
+        PRINT_DEBUG("The limit of %u shadow pages is reached\n", MAX_SHADOW_PAGES);
+        return NULL;
+    }
+
+    return (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
+}
+
 bool inject_trap_pa(drakvuf_t drakvuf,
     drakvuf_trap_t* trap,
     addr_t pa)
@@ -1892,7 +1904,7 @@ bool inject_trap_pa(drakvuf_t drakvuf,
 
     if ( !remapped_gfn )
     {
-        remapped_gfn = (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
+        remapped_gfn = alloc_remapped_gfn(drakvuf);
         if ( !remapped_gfn )
             goto err_exit;
 

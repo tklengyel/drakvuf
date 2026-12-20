@@ -150,6 +150,12 @@
  */
 #define MAX_DRAKVUF_VCPU 16
 
+/*
+ * The shadow pages a domain can have. Each is a page of host memory on top of the domain's own and stays
+ * until drakvuf closes, and the guest decides how many pages get a breakpoint. 65536 pages are 256 MB.
+ */
+#define MAX_SHADOW_PAGES 0x10000
+
 struct fd_info
 {
     int fd;

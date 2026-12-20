@@ -119,6 +119,8 @@
 #include <sstream>
 #include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 #include <optional>
 #include <stdexcept>
 
@@ -129,6 +131,7 @@
 #include <libvmi/peparse.h>
 #include <libdrakvuf/libdrakvuf.h>
 #include <assert.h>
+#include <string.h>
 #include <algorithm>
 
 #include "userhook.hpp"
@@ -412,6 +415,148 @@ bool is_pagetable_loaded(vmi_instance_t vmi, addr_t vaddr, addr_t process_dtb)
     return vmi_pagetable_lookup_extended(vmi, process_dtb, vaddr, &pinfo) == VMI_SUCCESS;
 }
 
+// The names of the export directory that are looked through, as in LibVMI
+static constexpr uint32_t MAX_EXPORT_NAMES = 16384;
+
+// Reads where the export directory says the function of its name number index is
+static bool read_exported_function(vmi_instance_t vmi, const access_context_t* ctx, const struct export_table& et,
+    uint32_t index, addr_t* rva)
+{
+    access_context_t entry_ctx = *ctx;
+    uint16_t function_index = 0;
+    uint32_t function_rva = 0;
+
+    entry_ctx.addr = ctx->addr + et.address_of_name_ordinals + index * sizeof(uint16_t);
+    if (VMI_SUCCESS != vmi_read_16(vmi, &entry_ctx, &function_index) || function_index >= et.number_of_functions)
+        return false;
+
+    entry_ctx.addr = ctx->addr + et.address_of_functions + function_index * sizeof(uint32_t);
+    if (VMI_SUCCESS != vmi_read_32(vmi, &entry_ctx, &function_rva))
+        return false;
+
+    *rva = function_rva;
+    return true;
+}
+
+// The export directory of a DLL and the addresses of its names, MAX_EXPORT_NAMES at most
+struct export_directory_t
+{
+    struct export_table table;
+    addr_t rva = 0;
+    size_t size = 0;
+    std::vector<uint32_t> name_rvas;
+};
+
+static bool read_export_directory(vmi_instance_t vmi, const access_context_t* ctx, export_directory_t* directory)
+{
+    if (VMI_SUCCESS != peparse_get_export_table(vmi, ctx, &directory->table, &directory->rva, &directory->size))
+        return false;
+
+    access_context_t names_ctx = *ctx;
+    names_ctx.addr = ctx->addr + directory->table.address_of_names;
+    directory->name_rvas.resize(std::min(directory->table.number_of_names, MAX_EXPORT_NAMES));
+    if (VMI_SUCCESS != vmi_read(vmi, &names_ctx, directory->name_rvas.size() * sizeof(uint32_t), directory->name_rvas.data(), nullptr))
+    {
+        directory->name_rvas.clear();
+        return false;
+    }
+
+    return true;
+}
+
+// Reads an exported name into the buffer. A name that is not terminated within the buffer is given as empty.
+static std::string_view read_exported_name(vmi_instance_t vmi, const access_context_t* ctx, uint32_t name_rva,
+    std::vector<char>& buffer)
+{
+    access_context_t name_ctx = *ctx;
+    size_t bytes_read = 0;
+    name_ctx.addr = ctx->addr + name_rva;
+    // A partial read fails, but tells how much it got
+    vmi_read(vmi, &name_ctx, buffer.size(), buffer.data(), &bytes_read);
+
+    std::string_view exported(buffer.data(), strnlen(buffer.data(), bytes_read));
+    if (exported.size() == bytes_read)
+        return {};
+
+    return exported;
+}
+
+// Gives the function exported under the name number index to the targets that look for this name.
+// Returns the number of targets that got their address.
+static size_t resolve_targets_named(vmi_instance_t vmi, const access_context_t* ctx, const export_directory_t& directory,
+    uint32_t index, std::string_view exported, const std::vector<hook_target_entry_t*>& wanted)
+{
+    size_t resolved = 0;
+
+    for (auto target : wanted)
+    {
+        addr_t rva = 0;
+
+        if (target->target_addr || target->target_name != exported)
+            continue;
+
+        if (!read_exported_function(vmi, ctx, directory.table, index, &rva))
+            continue;
+
+        // A function whose address is inside the export directory is forwarded to another DLL
+        if (rva >= directory.rva && rva < directory.rva + directory.size)
+            continue;
+
+        target->target_addr = ctx->addr + rva;
+        target->offset = rva;
+        resolved++;
+    }
+
+    return resolved;
+}
+
+// Finds the functions of the targets hooked by name in one pass over the DLL's export directory.
+// The guest controls the directory (the DLL can be a file of its own that is only named like a hooked one),
+// so the work is bounded: MAX_EXPORT_NAMES names at most, each read no further than the longest name looked for.
+static void resolve_exported_targets(vmi_instance_t vmi, const access_context_t* ctx, dll_t* dll_meta)
+{
+    std::vector<hook_target_entry_t*> wanted;
+    size_t max_name_length = 0;
+
+    for (auto& target : dll_meta->targets)
+    {
+        if (target.type == HOOK_BY_NAME && !target.target_addr)
+        {
+            wanted.push_back(&target);
+            max_name_length = std::max(max_name_length, target.target_name.size());
+        }
+    }
+
+    if (wanted.empty())
+        return;
+
+    export_directory_t directory;
+    size_t unresolved = wanted.size();
+    // One byte more than the longest name: a name that is not terminated within it matches no target
+    std::vector<char> buffer(max_name_length + 1);
+
+    read_export_directory(vmi, ctx, &directory);
+
+    for (uint32_t index = 0; index < directory.name_rvas.size() && unresolved; index++)
+    {
+        if (!directory.name_rvas[index])
+            continue;
+
+        std::string_view exported = read_exported_name(vmi, ctx, directory.name_rvas[index], buffer);
+        if (!exported.empty())
+            unresolved -= resolve_targets_named(vmi, ctx, directory, index, exported, wanted);
+    }
+
+    for (auto target : wanted)
+    {
+        if (!target->target_addr)
+        {
+            PRINT_DEBUG("[USERHOOK] %s: failed to translate symbol to address\n", target->target_name.data());
+            target->state = HOOK_FAILED;
+        }
+    }
+}
+
 void resolve_dll_targets(vmi_instance_t vmi, dll_t* dll_meta, addr_t process_dtb)
 {
     ACCESS_CONTEXT(ctx,
@@ -424,23 +569,11 @@ void resolve_dll_targets(vmi_instance_t vmi, dll_t* dll_meta, addr_t process_dtb
     {
         if (target.target_addr) continue;
 
-        if (target.type == HOOK_BY_NAME)
-        {
-            if (vmi_translate_sym2v(vmi, &ctx, target.target_name.data(), &target.target_addr) == VMI_SUCCESS)
-            {
-                target.offset = target.target_addr - dll_meta->v.real_dll_base;
-            }
-            else
-            {
-                PRINT_DEBUG("[USERHOOK] %s: failed to translate symbol to address\n", target.target_name.data());
-                target.state = HOOK_FAILED;
-            }
-        }
-        else // HOOK_BY_OFFSET
-        {
+        if (target.type == HOOK_BY_OFFSET)
             target.target_addr = dll_meta->v.real_dll_base + target.offset;
-        }
     }
+
+    resolve_exported_targets(vmi, &ctx, dll_meta);
 }
 
 void trap_loaded_dll_targets(drakvuf_t drakvuf, dll_t* dll_meta, addr_t process_dtb, const proc_data_t& proc_data)
@@ -818,11 +951,14 @@ static event_response_t clean_process_address_space_hook_cb(drakvuf_t drakvuf, d
     {
         for (auto& target : it.targets)
         {
-            if (target.state == HOOK_OK)
+            // The targets are freed below and every trap points at its target,
+            // so remove each trap that exists, whatever the hook state says.
+            if (target.trap)
             {
                 PRINT_DEBUG("[USERHOOK] Erased trap for pid %d %s\n", exit_pid,
                     target.target_name.c_str());
                 drakvuf_remove_trap(drakvuf, target.trap, wrap_delete);
+                target.trap = nullptr;
             }
         }
     }
@@ -871,11 +1007,15 @@ static event_response_t copy_on_write_ret_cb(drakvuf_t drakvuf, drakvuf_trap_inf
             PRINT_DEBUG("adding hook at %lx\n", hook_va);
 
             drakvuf_remove_trap(drakvuf, hook->trap, wrap_delete);
-            hook->state = HOOK_FAILED;
             hook->trap = nullptr;
             hook->pid = proc_data.pid;
 
-            make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va);
+            // The hook moves to the new private page. The state has to follow the trap:
+            // a hook that owns a trap but is not HOOK_OK would never be removed.
+            if (make_trap(vmi, drakvuf, info->regs->cr3, hook, hook_va))
+                hook->state = HOOK_OK;
+            else
+                hook->state = HOOK_FAILED;
         }
     }
 
@@ -1029,9 +1169,10 @@ userhook::~userhook()
         {
             for (auto& target : loaded_dll.targets)
             {
-                if (target.state == HOOK_OK)
+                if (target.trap)
                 {
                     drakvuf_remove_trap(this->drakvuf, target.trap, wrap_delete);
+                    target.trap = nullptr;
                 }
             }
         }

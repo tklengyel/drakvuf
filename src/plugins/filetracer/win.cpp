@@ -781,6 +781,12 @@ event_response_t win_filetracer::create_file_cb(drakvuf_t drakvuf, drakvuf_trap_
     // Create new trap for return callback
     auto hook = this->createReturnHook<win_data>(info, &win_filetracer::create_file_ret_cb, info->trap->name,
             UNLIMITED_TTL, true);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILETRACER] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<win_data>(hook->trap_);
 
     // Save data
@@ -870,6 +876,12 @@ event_response_t win_filetracer::open_file_cb(drakvuf_t drakvuf, drakvuf_trap_in
 
     auto hook = this->createReturnHook<win_data>(info, &win_filetracer::open_file_ret_cb, info->trap->name,
             UNLIMITED_TTL, true);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILETRACER] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<win_data>(hook->trap_);
 
     // Save data
@@ -938,6 +950,12 @@ event_response_t win_filetracer::query_attributes_file_cb(drakvuf_t drakvuf, dra
 
     auto hook = this->createReturnHook<win_data>(info, &win_filetracer::query_attributes_file_ret_cb, info->trap->name,
             UNLIMITED_TTL, true);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILETRACER] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<win_data>(hook->trap_);
 
     // Save data
@@ -984,6 +1002,12 @@ event_response_t win_filetracer::query_full_attributes_file_cb(drakvuf_t drakvuf
 
     auto hook = this->createReturnHook<win_data>(info, &win_filetracer::query_full_attributes_file_ret_cb, info->trap->name,
             UNLIMITED_TTL, true);
+    if (!hook)
+    {
+        PRINT_DEBUG("[FILETRACER] Failed to hook the return of the call\n");
+        return VMI_EVENT_RESPONSE_NONE;
+    }
+
     auto params = libhook::GetTrapParams<win_data>(hook->trap_);
 
     // Save data
@@ -1166,6 +1190,12 @@ event_response_t win_filetracer::query_information_file_cb(drakvuf_t drakvuf, dr
         // Create new trap for return callback
         auto hook = this->createReturnHook<win_data>(info, &win_filetracer::query_information_file_ret_cb, info->trap->name,
                 UNLIMITED_TTL, true);
+        if (!hook)
+        {
+            PRINT_DEBUG("[FILETRACER] Failed to hook the return of the call\n");
+            return VMI_EVENT_RESPONSE_NONE;
+        }
+
         auto params = libhook::GetTrapParams<win_data>(hook->trap_);
 
         // Save data

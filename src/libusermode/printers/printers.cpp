@@ -104,6 +104,7 @@
 
 #include "printers.hpp"
 #include "utils.hpp"
+#include <algorithm>
 #include <array>
 #include <string>
 #include <sstream>
@@ -151,19 +152,55 @@ std::string StringPrinterInterface::print(drakvuf_t drakvuf, drakvuf_trap_info* 
     return stream.str();
 }
 
+// The longest string an argument is printed with, in characters. The guest controls where its strings end,
+// so they are read up to this length only (it is the longest string a UNICODE_STRING can hold).
+static constexpr size_t MAX_STRING_LENGTH = 0x7fff;
+
+// Counts the characters of char_size bytes each that precede the terminator, MAX_STRING_LENGTH at most
+static size_t bounded_string_length(vmi_instance_t vmi, const access_context_t* ctx, size_t char_size)
+{
+    access_context_t chunk_ctx = *ctx;
+    std::array<uint8_t, VMI_PS_4KB> buffer;
+    size_t length = 0;
+
+    while (length < MAX_STRING_LENGTH)
+    {
+        size_t wanted = std::min(buffer.size(), (MAX_STRING_LENGTH - length) * char_size);
+        size_t bytes_read = 0;
+
+        chunk_ctx.addr = ctx->addr + length * char_size;
+        // A partial read fails, but tells how much it got
+        vmi_read(vmi, &chunk_ctx, wanted, buffer.data(), &bytes_read);
+
+        for (size_t i = 0; i + char_size <= bytes_read; i += char_size, length++)
+        {
+            bool terminator = true;
+            for (size_t j = 0; j < char_size; j++)
+                terminator = terminator && !buffer[i + j];
+            if (terminator)
+                return length;
+        }
+
+        if (bytes_read < wanted)
+            break;
+    }
+
+    return length;
+}
+
 std::string AsciiPrinter::getBuffer(drakvuf_t drakvuf, const access_context_t* ctx) const
 {
     auto vmi = vmi_lock_guard(drakvuf);
-    char* str = vmi_read_str(vmi, ctx);
-    std::string ret = str ? str : "";
-    g_free(str);
+    std::string ret(bounded_string_length(vmi, ctx, sizeof(char)), '\0');
+    if (!ret.empty() && VMI_SUCCESS != vmi_read(vmi, ctx, ret.size(), ret.data(), nullptr))
+        ret.clear();
     return ret;
 }
 
 std::string WideStringPrinter::getBuffer(drakvuf_t drakvuf, const access_context_t* ctx) const
 {
     auto vmi = vmi_lock_guard(drakvuf);
-    auto str_obj = drakvuf_read_wchar_string(drakvuf, ctx);
+    auto str_obj = drakvuf_read_wchar_array(drakvuf, ctx, bounded_string_length(vmi, ctx, sizeof(uint16_t)));
     std::string ret = str_obj == NULL ? "" : (char*)str_obj->contents;
     if (str_obj)
         vmi_free_unicode_str(str_obj);
