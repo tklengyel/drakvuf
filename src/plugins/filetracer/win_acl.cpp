@@ -152,7 +152,7 @@ enum
                 auto ace = reinterpret_cast<const struct ACE*>(header); \
                 type = #ACE "_TYPE"; \
                 mask = parse_flags(ace->Mask, generic_ar, format); \
-                auto bytes_left = aces.get() + aces_size - ace_ptr - offsetof(struct ACE, SidStart); \
+                auto bytes_left = bytes_left_or_zero(bytes_remaining, offsetof(struct ACE, SidStart)); \
                 sid = parse_sid(ace_ptr + offsetof(struct ACE, SidStart), bytes_left); \
                 break; }\
 
@@ -509,6 +509,123 @@ std::string read_sid(vmi_instance_t vmi, access_context_t* ctx, size_t* offsets)
     return parse_sid(buffer.get(), sid_size);
 }
 
+// Bytes left for the SID once the fixed ACE fields are skipped, saturating
+// at zero so that a truncated ACE cannot underflow the SID length.
+static size_t bytes_left_or_zero(size_t bytes_remaining, size_t sid_offset)
+{
+    return bytes_remaining > sid_offset ? bytes_remaining - sid_offset : 0;
+}
+
+// True when at least a full ACE header and access mask remain in the buffer.
+static bool acl_bytes_complete(size_t bytes_remaining)
+{
+    return bytes_remaining >= sizeof(struct ACE_HEADER) + sizeof(ACCESS_MASK);
+}
+
+// True when an ACE of the given size fits entirely in the remaining bytes.
+static bool ace_size_fits(size_t ace_size, size_t bytes_remaining)
+{
+    return ace_size >= sizeof(struct ACE_HEADER) && ace_size <= bytes_remaining;
+}
+
+// Parse one ACE at ace_ptr into its type name, access mask and SID strings.
+static void parse_ace(const uint8_t* ace_ptr, const struct ACE_HEADER* header,
+    size_t bytes_remaining, output_format_t format,
+    string& type, string& mask, string& sid)
+{
+    switch (header->type)
+    {
+            REGISTER_ACE_PARSER(ACCESS_ALLOWED_ACE)
+            REGISTER_ACE_PARSER(ACCESS_DENIED_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_AUDIT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_ALARM_ACE)
+            REGISTER_ACE_PARSER(ACCESS_ALLOWED_OBJECT_ACE)
+            REGISTER_ACE_PARSER(ACCESS_DENIED_OBJECT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_AUDIT_OBJECT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_ALARM_OBJECT_ACE)
+            REGISTER_ACE_PARSER(ACCESS_ALLOWED_CALLBACK_ACE)
+            REGISTER_ACE_PARSER(ACCESS_DENIED_CALLBACK_ACE)
+            REGISTER_ACE_PARSER(ACCESS_ALLOWED_CALLBACK_OBJECT_ACE)
+            REGISTER_ACE_PARSER(ACCESS_DENIED_CALLBACK_OBJECT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_AUDIT_CALLBACK_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_ALARM_CALLBACK_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_AUDIT_CALLBACK_OBJECT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_ALARM_CALLBACK_OBJECT_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_MANDATORY_LABEL_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_RESOURCE_ATTRIBUTE_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_SCOPED_POLICY_ID_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_PROCESS_TRUST_LABEL_ACE)
+            REGISTER_ACE_PARSER(SYSTEM_ACCESS_FILTER_ACE)
+
+        default:
+            break;
+    }
+}
+
+// Walk the ACE array in order, appending each parsed ACE to fmt. Stops at
+// the first truncated or corrupt ACE.
+static void read_aces(uint8_t* aces, size_t aces_size, size_t ace_count,
+    output_format_t format, stringstream& fmt)
+{
+    auto ace_ptr = aces;
+    size_t aces_read = 0;
+    while (aces_read < ace_count)
+    {
+        const size_t bytes_remaining = static_cast<size_t>(aces + aces_size - ace_ptr);
+        if (!acl_bytes_complete(bytes_remaining))
+        {
+            PRINT_DEBUG("WARNING! Truncated ACL\n");
+            break;
+        }
+
+        auto header = reinterpret_cast<const struct ACE_HEADER*>(ace_ptr);
+        auto ace_size = static_cast<size_t>(header->size);
+
+        if (!ace_size_fits(ace_size, bytes_remaining))
+        {
+            PRINT_DEBUG("WARNING! Incorrect ACE size %ld\n", ace_size);
+            break;
+        }
+
+        string type;
+        string mask;
+        string sid;
+
+        parse_ace(ace_ptr, header, bytes_remaining, format, type, mask, sid);
+
+        // manual work done, may arise issues
+        switch (format)
+        {
+            case OUTPUT_CSV:
+                if (ace_ptr != aces)
+                    fmt << ',';
+                fmt << type << ',' << hex << showbase << mask << ',' << sid;
+                break;
+
+            case OUTPUT_KV:
+                fmt << ",Type=\"" << type << "\"";
+                if (!mask.empty())
+                    fmt << "," << hex << showbase << mask;
+                fmt << ",SID=\"" << sid << '"';
+                break;
+
+            case OUTPUT_JSON:
+                if (ace_ptr != aces)
+                    fmt << ',';
+                fmt << "{\"Type\" : \"" << type << "\",\"AccessMask\" : \"" << hex << showbase << mask << "\",\"SID\" : \"" << sid << "\"}";
+                break;
+
+            default:
+            case OUTPUT_DEFAULT:
+                fmt << ",TYPE:" << type << ",ACCESS_MASK:\"" << hex << showbase << mask << "\",SID:" << sid;;
+                break;
+        }
+
+        ace_ptr += ace_size;
+        aces_read += 1;
+    }
+}
+
 string read_acl(vmi_instance_t vmi, access_context_t* ctx, size_t* offsets, string base_name, output_format_t format)
 {
     stringstream fmt;
@@ -557,80 +674,7 @@ string read_acl(vmi_instance_t vmi, access_context_t* ctx, size_t* offsets, stri
             break;
     }
 
-    size_t aces_read = 0;
-    while (ace_ptr < aces.get() + aces_size && aces_read < ace_count)
-    {
-        auto header = reinterpret_cast<const struct ACE_HEADER*>(ace_ptr);
-        auto ace_size = static_cast<size_t>(header->size);
-        string type;
-        string mask;
-        string sid;
-
-        switch (header->type)
-        {
-                REGISTER_ACE_PARSER(ACCESS_ALLOWED_ACE)
-                REGISTER_ACE_PARSER(ACCESS_DENIED_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_AUDIT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_ALARM_ACE)
-                REGISTER_ACE_PARSER(ACCESS_ALLOWED_OBJECT_ACE)
-                REGISTER_ACE_PARSER(ACCESS_DENIED_OBJECT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_AUDIT_OBJECT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_ALARM_OBJECT_ACE)
-                REGISTER_ACE_PARSER(ACCESS_ALLOWED_CALLBACK_ACE)
-                REGISTER_ACE_PARSER(ACCESS_DENIED_CALLBACK_ACE)
-                REGISTER_ACE_PARSER(ACCESS_ALLOWED_CALLBACK_OBJECT_ACE)
-                REGISTER_ACE_PARSER(ACCESS_DENIED_CALLBACK_OBJECT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_AUDIT_CALLBACK_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_ALARM_CALLBACK_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_AUDIT_CALLBACK_OBJECT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_ALARM_CALLBACK_OBJECT_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_MANDATORY_LABEL_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_RESOURCE_ATTRIBUTE_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_SCOPED_POLICY_ID_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_PROCESS_TRUST_LABEL_ACE)
-                REGISTER_ACE_PARSER(SYSTEM_ACCESS_FILTER_ACE)
-
-            default:
-                break;
-        }
-
-        // manual work done, may arise issues
-        switch (format)
-        {
-            case OUTPUT_CSV:
-                if (ace_ptr != aces.get())
-                    fmt << ',';
-                fmt << type << ',' << hex << showbase << mask << ',' << sid;
-                break;
-
-            case OUTPUT_KV:
-                fmt << ",Type=\"" << type << "\"";
-                if (!mask.empty())
-                    fmt << "," << hex << showbase << mask;
-                fmt << ",SID=\"" << sid << '"';
-                break;
-
-            case OUTPUT_JSON:
-                if (ace_ptr != aces.get())
-                    fmt << ',';
-                fmt << "{\"Type\" : \"" << type << "\",\"AccessMask\" : \"" << hex << showbase << mask << "\",\"SID\" : \"" << sid << "\"}";
-                break;
-
-            default:
-            case OUTPUT_DEFAULT:
-                fmt << ",TYPE:" << type << ",ACCESS_MASK:\"" << hex << showbase << mask << "\",SID:" << sid;;
-                break;
-        }
-
-        if (0 == ace_size || ace_ptr + ace_size < ace_ptr)
-        {
-            PRINT_DEBUG("WARNING! Incorrect ACE size %ld\n", ace_size);
-            break;
-        }
-
-        ace_ptr += ace_size;
-        aces_read += 1;
-    }
+    read_aces(aces.get(), aces_size, ace_count, format, fmt);
 
     // manual work done, may arise issues
     switch (format)
