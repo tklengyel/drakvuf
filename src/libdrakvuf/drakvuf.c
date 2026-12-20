@@ -351,6 +351,26 @@ int drakvuf_is_interrupted(drakvuf_t drakvuf)
     return drakvuf->interrupted;
 }
 
+/* The Windows System process special case: a pid 0 / pid 4 breakpoint
+   targets System under LOOKUP_PID, and a breakpoint registered under the
+   name "System" targets it under LOOKUP_NAME. Only the union member
+   selected by lookup_type is valid (bug #20), so test exactly that one:
+   reading both members interprets the proc pointer as a pid and vice
+   versa, running strcmp() on garbage. */
+static bool inject_trap_targets_system(drakvuf_t drakvuf, drakvuf_trap_t* trap)
+{
+    if (VMI_OS_WINDOWS != drakvuf->os)
+        return false;
+
+    if (trap->breakpoint.lookup_type == LOOKUP_PID)
+        return trap->breakpoint.pid == 0 || trap->breakpoint.pid == 4;
+
+    if (trap->breakpoint.lookup_type == LOOKUP_NAME)
+        return trap->breakpoint.proc && !strcmp(trap->breakpoint.proc, "System");
+
+    return false;
+}
+
 static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
 {
     if (trap->breakpoint.lookup_type == LOOKUP_NONE)
@@ -398,7 +418,7 @@ static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
             const char* name = NULL;
             addr_t module_list = 0;
 
-            if (VMI_OS_WINDOWS == drakvuf->os && (trap->breakpoint.pid == 0 || trap->breakpoint.pid == 4 || !strcmp(trap->breakpoint.proc, "System")))
+            if (inject_trap_targets_system(drakvuf, trap))
             {
 
                 pid = 0;
