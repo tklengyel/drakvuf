@@ -120,7 +120,7 @@ private:
 public:
     output_format_t format;
 
-    size_t* offsets;
+    std::vector<size_t> offsets;
 
     addr_t kiservicetable;
     uint32_t kiservicelimit;
@@ -133,7 +133,6 @@ public:
     std::vector<std::unique_ptr<libhook::ManualHook>> ssdt_traps;
 
     ssdtmon(drakvuf_t drakvuf, const ssdtmon_config* config, output_format_t output);
-    ~ssdtmon();
     virtual bool stop_impl() override;
 };
 
