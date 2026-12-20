@@ -229,7 +229,7 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
         if (vmi_read_32(vmi, ctx, &base_addr) == VMI_SUCCESS)
         {
             uint32_t size = 0;
-            ctx->addr = next_module + drakvuf->offsets[WOW_LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
+            ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
             if (vmi_read_32(vmi, ctx, &size) == VMI_SUCCESS)
             {
                 ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_BASEDLLNAME];
