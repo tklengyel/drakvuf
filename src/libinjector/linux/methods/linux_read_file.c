@@ -114,7 +114,7 @@
 #include "linux_private.h"
 
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool clear_trap);
-static bool write_buffer_to_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, int amount);
+static bool write_buffer_to_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, size_t size);
 
 bool init_read_file_method(linux_injector_t injector, const char* file)
 {
@@ -295,9 +295,24 @@ static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bo
     return override_step(base_injector, STEP6, VMI_EVENT_RESPONSE_SET_REGISTERS);
 }
 
-static bool write_buffer_to_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, int size)
+static bool valid_buffer_size(size_t size)
+{
+    if (size > FILE_BUF_SIZE)
+    {
+        fprintf(stderr, "Buffer size (%zu) exceeds the maximum of %lu bytes\n", size, (unsigned long)FILE_BUF_SIZE);
+        return false;
+    }
+
+    return true;
+}
+
+static bool write_buffer_to_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info, size_t size)
 {
     linux_injector_t injector = (linux_injector_t)info->trap->data;
+
+    // never copy more bytes than the injected buffer can hold
+    if (!valid_buffer_size(size))
+        return false;
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
