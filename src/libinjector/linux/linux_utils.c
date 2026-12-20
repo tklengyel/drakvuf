@@ -174,6 +174,21 @@ find_vdso_failure:
     return 0;
 }
 
+// Rescan the vdso buffer for the next syscall instruction starting just after the
+// given match, so the memmem() search never reads past the end of the buffer.
+static void* find_next_syscall(void* vdso_memory, size_t size, void* match)
+{
+    char syscall[] = { 0xf, 0x5 };
+    size_t offset = (size_t)((uint8_t*)match - (uint8_t*)vdso_memory) + 1;
+
+    if (size <= offset)
+    {
+        return NULL;
+    }
+
+    return memmem((uint8_t*)vdso_memory + offset, size - offset, syscall, 2);
+}
+
 addr_t find_syscall(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t vdso)
 {
     vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
@@ -207,7 +222,7 @@ addr_t find_syscall(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t vdso)
     if (syscall_substring_address && (vdso + (syscall_substring_address - vdso_memory)) == skip_addr)
     {
         PRINT_DEBUG("Skip syscall offset, as it overlaps with current trap\n");
-        syscall_substring_address = memmem(syscall_substring_address + 1, size, (void*)syscall, 2);
+        syscall_substring_address = find_next_syscall(vdso_memory, size, syscall_substring_address);
     }
     int syscall_offset = 0;
     if (!syscall_substring_address)
