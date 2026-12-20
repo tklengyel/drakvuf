@@ -219,7 +219,7 @@ std::string Binary16StringPrinter::print(drakvuf_t drakvuf, drakvuf_trap_info* i
     stream << name << "=";
     if (!config.print_no_addr)
         stream << "0x" << std::hex << argument << ":";
-    stream << "\"";
+    stream << std::hex << "\"";
     const size_t BUF_SIZE = 16;
     std::array<uint8_t, BUF_SIZE> buffer;
     if (VMI_SUCCESS == vmi_read(vmi, &ctx, 16, buffer.data(), nullptr))
