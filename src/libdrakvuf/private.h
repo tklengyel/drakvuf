@@ -424,6 +424,8 @@ bool drakvuf_get_current_process_data(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     proc_data_priv_t* proc_data);
 
+/* On success, proc_data owns name. On failure, proc_data is zeroed
+ * and owns no allocations. */
 bool drakvuf_get_process_data_priv(drakvuf_t drakvuf,
     addr_t process_base,
     proc_data_priv_t* proc_data);

@@ -418,13 +418,14 @@ void print(const char* plugin_name, drakvuf_t drakvuf, const drakvuf_trap_info_t
     fmt::cout << std::endl;
 }
 
-inline void print_running_process(const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data)
+inline void print_running_process(const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data, const char* cmdline)
 {
     print(plugin_name, drakvuf, nullptr,
         keyval("TIME", TimeVal{UNPACK_TIMEVAL(timestamp)}),
         keyval("PID", fmt::Nval(proc_data.pid)),
         keyval("PPID", fmt::Nval(proc_data.ppid)),
-        keyval("RunningProcess", fmt::Qstr(proc_data.name))
+        keyval("RunningProcess", fmt::Qstr(proc_data.name)),
+        cmdline ? std::optional(keyval("CommandLine", fmt::Qstr(cmdline))) : std::nullopt
     );
 }
 

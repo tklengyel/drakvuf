@@ -103,6 +103,7 @@
  ***************************************************************************/
 
 #include <glib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <json-c/json.h>
 #include "../xen_helper/xen_helper.h"
@@ -778,7 +779,13 @@ bool drakvuf_get_current_process_data(drakvuf_t drakvuf, drakvuf_trap_info_t* in
     drakvuf_lock_and_get_vmi(drakvuf);
     addr_t process_base = drakvuf_get_current_process(drakvuf, info);
     // TODO - Windows version of get process tid needed.
-    bool ret = drakvuf_get_process_data_priv(drakvuf, process_base, proc_data) && drakvuf_get_current_thread_id(drakvuf, info, (uint32_t*)&proc_data->tid);
+    bool ret = drakvuf_get_process_data_priv(drakvuf, process_base, proc_data);
+    if (ret && !drakvuf_get_current_thread_id(drakvuf, info, (uint32_t*)&proc_data->tid))
+    {
+        g_free((gpointer)proc_data->name);
+        memset(proc_data, 0, sizeof(*proc_data));
+        ret = false;
+    }
     drakvuf_release_vmi(drakvuf);
     return ret;
 }
@@ -786,15 +793,19 @@ bool drakvuf_get_current_process_data(drakvuf_t drakvuf, drakvuf_trap_info_t* in
 bool drakvuf_get_process_data(drakvuf_t drakvuf, addr_t process_base, proc_data_t* proc_data)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
+    memset(proc_data, 0, sizeof(*proc_data));
     proc_data_priv_t proc_data_priv = { 0 };
     bool success = drakvuf_get_process_data_priv(drakvuf, process_base, &proc_data_priv);
-    proc_data->name = proc_data_priv.name;
-    proc_data->pid = proc_data_priv.pid;
-    proc_data->ppid = proc_data_priv.ppid;
-    proc_data->base_addr = proc_data_priv.base_addr;
-    proc_data->userid = proc_data_priv.userid;
-    proc_data->tid = proc_data_priv.tid;
-    proc_data->bitness = proc_data_priv.bitness;
+    if (success)
+    {
+        proc_data->name = proc_data_priv.name;
+        proc_data->pid = proc_data_priv.pid;
+        proc_data->ppid = proc_data_priv.ppid;
+        proc_data->base_addr = proc_data_priv.base_addr;
+        proc_data->userid = proc_data_priv.userid;
+        proc_data->tid = proc_data_priv.tid;
+        proc_data->bitness = proc_data_priv.bitness;
+    }
     drakvuf_release_vmi(drakvuf);
     return success;
 }

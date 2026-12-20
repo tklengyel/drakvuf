@@ -518,6 +518,11 @@ char* drakvuf_get_process_commandline(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
     addr_t process_base) NOEXCEPT;
 
+/* Caller must free the returned string */
+char* drakvuf_get_process_commandline_by_pid(drakvuf_t drakvuf,
+    addr_t process_base,
+    vmi_pid_t pid) NOEXCEPT;
+
 bool drakvuf_get_process_pid(drakvuf_t drakvuf,
     addr_t process_base,
     vmi_pid_t* pid) NOEXCEPT;
@@ -565,6 +570,8 @@ int64_t drakvuf_get_process_userid(drakvuf_t drakvuf,
 unicode_string_t* drakvuf_get_process_csdversion(drakvuf_t drakvuf,
     addr_t process_base) NOEXCEPT;
 
+/* On success, the caller owns proc_data->name and must release it with
+ * g_free(). On failure, *proc_data is zeroed. */
 bool drakvuf_get_process_data(drakvuf_t drakvuf,
     addr_t process_base,
     proc_data_t* proc_data) NOEXCEPT;

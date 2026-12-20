@@ -146,21 +146,21 @@ void print_proc_data(output_format_t format, const char* plugin_name, drakvuf_t 
     print(format, plugin_name, drakvuf, &info, args...);
 }
 
-inline void print_running_process(output_format_t format, const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data)
+inline void print_running_process(output_format_t format, const char* plugin_name, drakvuf_t drakvuf, gint64 timestamp, proc_data_t const& proc_data, const char* cmdline)
 {
     switch (format)
     {
         case OUTPUT_CSV:
-            csvfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data);
+            csvfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data, cmdline);
             break;
         case OUTPUT_KV:
-            kvfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data);
+            kvfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data, cmdline);
             break;
         case OUTPUT_JSON:
-            jsonfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data);
+            jsonfmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data, cmdline);
             break;
         case OUTPUT_DEFAULT:
-            deffmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data);
+            deffmt::print_running_process(plugin_name, drakvuf, timestamp, proc_data, cmdline);
             break;
     }
 }
