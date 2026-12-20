@@ -438,6 +438,78 @@ static bool read_exported_function(vmi_instance_t vmi, const access_context_t* c
     return true;
 }
 
+// The export directory of a DLL and the addresses of its names, MAX_EXPORT_NAMES at most
+struct export_directory_t
+{
+    struct export_table table;
+    addr_t rva = 0;
+    size_t size = 0;
+    std::vector<uint32_t> name_rvas;
+};
+
+static bool read_export_directory(vmi_instance_t vmi, const access_context_t* ctx, export_directory_t* directory)
+{
+    if (VMI_SUCCESS != peparse_get_export_table(vmi, ctx, &directory->table, &directory->rva, &directory->size))
+        return false;
+
+    access_context_t names_ctx = *ctx;
+    names_ctx.addr = ctx->addr + directory->table.address_of_names;
+    directory->name_rvas.resize(std::min(directory->table.number_of_names, MAX_EXPORT_NAMES));
+    if (VMI_SUCCESS != vmi_read(vmi, &names_ctx, directory->name_rvas.size() * sizeof(uint32_t), directory->name_rvas.data(), nullptr))
+    {
+        directory->name_rvas.clear();
+        return false;
+    }
+
+    return true;
+}
+
+// Reads an exported name into the buffer. A name that is not terminated within the buffer is given as empty.
+static std::string_view read_exported_name(vmi_instance_t vmi, const access_context_t* ctx, uint32_t name_rva,
+    std::vector<char>& buffer)
+{
+    access_context_t name_ctx = *ctx;
+    size_t bytes_read = 0;
+    name_ctx.addr = ctx->addr + name_rva;
+    // A partial read fails, but tells how much it got
+    vmi_read(vmi, &name_ctx, buffer.size(), buffer.data(), &bytes_read);
+
+    std::string_view exported(buffer.data(), strnlen(buffer.data(), bytes_read));
+    if (exported.size() == bytes_read)
+        return {};
+
+    return exported;
+}
+
+// Gives the function exported under the name number index to the targets that look for this name.
+// Returns the number of targets that got their address.
+static size_t resolve_targets_named(vmi_instance_t vmi, const access_context_t* ctx, const export_directory_t& directory,
+    uint32_t index, std::string_view exported, const std::vector<hook_target_entry_t*>& wanted)
+{
+    size_t resolved = 0;
+
+    for (auto target : wanted)
+    {
+        addr_t rva = 0;
+
+        if (target->target_addr || target->target_name != exported)
+            continue;
+
+        if (!read_exported_function(vmi, ctx, directory.table, index, &rva))
+            continue;
+
+        // A function whose address is inside the export directory is forwarded to another DLL
+        if (rva >= directory.rva && rva < directory.rva + directory.size)
+            continue;
+
+        target->target_addr = ctx->addr + rva;
+        target->offset = rva;
+        resolved++;
+    }
+
+    return resolved;
+}
+
 // Finds the functions of the targets hooked by name in one pass over the DLL's export directory.
 // The guest controls the directory (the DLL can be a file of its own that is only named like a hooked one),
 // so the work is bounded: MAX_EXPORT_NAMES names at most, each read no further than the longest name looked for.
@@ -458,54 +530,21 @@ static void resolve_exported_targets(vmi_instance_t vmi, const access_context_t*
     if (wanted.empty())
         return;
 
-    struct export_table et;
-    addr_t et_rva = 0;
-    size_t et_size = 0;
-    std::vector<uint32_t> name_rvas;
+    export_directory_t directory;
     size_t unresolved = wanted.size();
-
-    if (VMI_SUCCESS == peparse_get_export_table(vmi, ctx, &et, &et_rva, &et_size))
-    {
-        access_context_t names_ctx = *ctx;
-        names_ctx.addr = ctx->addr + et.address_of_names;
-        name_rvas.resize(std::min(et.number_of_names, MAX_EXPORT_NAMES));
-        if (VMI_SUCCESS != vmi_read(vmi, &names_ctx, name_rvas.size() * sizeof(uint32_t), name_rvas.data(), nullptr))
-            name_rvas.clear();
-    }
-
     // One byte more than the longest name: a name that is not terminated within it matches no target
-    std::vector<char> name(max_name_length + 1);
+    std::vector<char> buffer(max_name_length + 1);
 
-    for (uint32_t index = 0; index < name_rvas.size() && unresolved; index++)
+    read_export_directory(vmi, ctx, &directory);
+
+    for (uint32_t index = 0; index < directory.name_rvas.size() && unresolved; index++)
     {
-        if (!name_rvas[index])
+        if (!directory.name_rvas[index])
             continue;
 
-        access_context_t name_ctx = *ctx;
-        size_t bytes_read = 0;
-        name_ctx.addr = ctx->addr + name_rvas[index];
-        // A partial read fails, but tells how much it got
-        vmi_read(vmi, &name_ctx, name.size(), name.data(), &bytes_read);
-
-        std::string_view exported(name.data(), strnlen(name.data(), bytes_read));
-        if (exported.size() == bytes_read)
-            continue;
-
-        for (auto target : wanted)
-        {
-            addr_t rva = 0;
-
-            if (target->target_addr || target->target_name != exported)
-                continue;
-
-            // A function whose address is inside the export directory is forwarded to another DLL
-            if (!read_exported_function(vmi, ctx, et, index, &rva) || (rva >= et_rva && rva < et_rva + et_size))
-                continue;
-
-            target->target_addr = dll_meta->v.real_dll_base + rva;
-            target->offset = rva;
-            unresolved--;
-        }
+        std::string_view exported = read_exported_name(vmi, ctx, directory.name_rvas[index], buffer);
+        if (!exported.empty())
+            unresolved -= resolve_targets_named(vmi, ctx, directory, index, exported, wanted);
     }
 
     for (auto target : wanted)
