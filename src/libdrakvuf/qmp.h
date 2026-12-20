@@ -110,4 +110,7 @@
 bool qmp_connect(drakvuf_t drakvuf, const char* path);
 void qmp_close(drakvuf_t drakvuf);
 
+/* drakvuf_qmp_execute() with a file descriptor for the device model (-1: none), for the monitor's getfd */
+bool qmp_execute_fd(drakvuf_t drakvuf, json_object* command, int pass_fd, json_object** response);
+
 #endif

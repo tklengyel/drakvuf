@@ -116,6 +116,7 @@
 #include "libdrakvuf.h"
 #include "private.h"
 #include "qmp.h"
+#include "vmi.h"
 
 /*
  * One connection to a QMP monitor of the device model, shared by everyone in this process. A monitor serves one
@@ -179,13 +180,34 @@ static json_object* qmp_read_message(struct qmp* qmp)
     }
 }
 
-static bool qmp_send(struct qmp* qmp, const char* text)
+/* pass_fd (if not -1) goes along with the first bytes, as the monitor's getfd expects it */
+static bool qmp_send(struct qmp* qmp, const char* text, int pass_fd)
 {
     size_t len = strlen(text);
 
     while (len)
     {
-        ssize_t sent = send(qmp->fd, text, len, MSG_NOSIGNAL);
+        union
+        {
+            char buf[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } control = { .buf = {0} };
+        struct iovec iov = { .iov_base = (void*)text, .iov_len = len };
+        struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
+
+        if (pass_fd >= 0)
+        {
+            msg.msg_control = control.buf;
+            msg.msg_controllen = sizeof(control.buf);
+
+            struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type = SCM_RIGHTS;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(cmsg), &pass_fd, sizeof(int));
+        }
+
+        ssize_t sent = sendmsg(qmp->fd, &msg, MSG_NOSIGNAL);
         if (sent < 0 && EINTR == errno)
             continue;
         if (sent <= 0)
@@ -193,6 +215,7 @@ static bool qmp_send(struct qmp* qmp, const char* text)
 
         text += sent;
         len -= sent;
+        pass_fd = -1;
     }
 
     return true;
@@ -291,7 +314,7 @@ static bool qmp_negotiate(struct qmp* qmp)
 
     json_object* greeting = qmp_read_message(qmp);
     if (greeting && json_object_object_get_ex(greeting, "QMP", NULL) &&
-        qmp_send(qmp, "{\"execute\":\"qmp_capabilities\"}"))
+        qmp_send(qmp, "{\"execute\":\"qmp_capabilities\"}", -1))
     {
         json_object* response = qmp_read_message(qmp);
 
@@ -418,7 +441,15 @@ void qmp_close(drakvuf_t drakvuf)
 
 bool drakvuf_qmp_connect(drakvuf_t drakvuf, const char* path)
 {
-    return qmp_connect(drakvuf, path);
+    if (!qmp_connect(drakvuf, path))
+        return false;
+
+    /* Not having it is no failure: the device model may not offer it */
+    drakvuf_lock_and_get_vmi(drakvuf);
+    dm_write_start(drakvuf);
+    drakvuf_release_vmi(drakvuf);
+
+    return true;
 }
 
 bool drakvuf_qmp_is_connected(drakvuf_t drakvuf)
@@ -427,6 +458,11 @@ bool drakvuf_qmp_is_connected(drakvuf_t drakvuf)
 }
 
 bool drakvuf_qmp_execute(drakvuf_t drakvuf, json_object* command, json_object** response)
+{
+    return qmp_execute_fd(drakvuf, command, -1, response);
+}
+
+bool qmp_execute_fd(drakvuf_t drakvuf, json_object* command, int pass_fd, json_object** response)
 {
     struct qmp* qmp = drakvuf->qmp;
     json_object* answer = NULL;
@@ -445,7 +481,7 @@ bool drakvuf_qmp_execute(drakvuf_t drakvuf, json_object* command, json_object** 
     json_object_object_add(command, "id", json_object_new_int64(id));
 
     g_mutex_lock(&qmp->send_lock);
-    bool sent = qmp_send(qmp, json_object_to_json_string_ext(command, JSON_C_TO_STRING_PLAIN));
+    bool sent = qmp_send(qmp, json_object_to_json_string_ext(command, JSON_C_TO_STRING_PLAIN), pass_fd);
     g_mutex_unlock(&qmp->send_lock);
     json_object_object_del(command, "id");
 

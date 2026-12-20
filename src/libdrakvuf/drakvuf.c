@@ -148,10 +148,11 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
 
     drakvuf_lock_and_get_vmi(drakvuf);
 
-    qmp_close(drakvuf);
-
+    /* The connection outlives the shadow copies: close_vmi() ends the watch of the device model's writes */
     if (drakvuf->vmi)
         close_vmi(drakvuf);
+
+    qmp_close(drakvuf);
 
     g_free(drakvuf->event_fds);
     g_free(drakvuf->fd_info_lookup);

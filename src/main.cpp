@@ -265,7 +265,10 @@ static void print_usage()
         "\t --qmp-socket <path>\n"
         "\t                           Socket of a QMP monitor of the device model that is DRAKVUF's alone\n"
         "\t                           (QEMU: -chardev socket,id=c,path=<path>,server=on,wait=off -mon chardev=c,mode=control).\n"
-        "\t                           Plugins that talk to the device model use it instead of libxl's monitor\n"
+        "\t                           Plugins that talk to the device model use it instead of libxl's monitor.\n"
+        "\t                           A device model that reports its writes to guest memory (QEMU with\n"
+        "\t                           xen-dm-write-watch) is followed through it: breakpoints stay correct\n"
+        "\t                           on pages that the guest fills by device I/O\n"
 #if defined(ENABLE_PLUGIN_FILEDELETE) || defined(ENABLE_PLUGIN_FILEEXTRACTOR)
         "\t -D <file dump folder>     Folder where extracted files should be stored at\n"
 #endif
