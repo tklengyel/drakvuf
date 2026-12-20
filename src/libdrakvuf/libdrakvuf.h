@@ -889,7 +889,8 @@ void drakvuf_chain_end(drakvuf_t drakvuf, void* owner);
 bool drakvuf_is_active_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void* drakvuf_lookup_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 void drakvuf_insert_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
-void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+// Returns true when this callback's trap owned the injection and its entry was removed
+bool drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
 /*
  * Inject a page fault for va into the thread of the callback (in place of LibVMI's vmi_request_page_fault, which
