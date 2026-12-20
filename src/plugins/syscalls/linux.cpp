@@ -364,7 +364,7 @@ bool linux_syscalls::trap_syscall_table_entries(drakvuf_t drakvuf)
         snprintf(syscall_name, sizeof(syscall_name), "__ia32_sys_%s", syscall_defintion->name);
         if (!this->register_hook(syscall_name, syscall_number, syscall_defintion, false))
             check = false;
-        memset(syscall_name, sizeof(char), sizeof(syscall_name));
+        memset(syscall_name, 0, sizeof(syscall_name));
 
         // If only 32bit system we don't have x64 symbols so skip
         if (this->is32bit) continue;
@@ -373,7 +373,7 @@ bool linux_syscalls::trap_syscall_table_entries(drakvuf_t drakvuf)
         snprintf(syscall_name, sizeof(syscall_name), "__x64_sys_%s", syscall_defintion->name);
         if (!this->register_hook(syscall_name, syscall_number, syscall_defintion, true))
             check = false;
-        memset(syscall_name, sizeof(char), sizeof(syscall_name));
+        memset(syscall_name, 0, sizeof(syscall_name));
     }
 
     return check;
