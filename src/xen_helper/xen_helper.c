@@ -201,9 +201,6 @@ bool xen_init_interface(xen_interface_t** xen)
     return true;
 
 err:
-    if ( _xen && _xen->xlw.xc_handle ) dlclose(_xen->xlw.xc_handle);
-    if ( _xen && _xen->xlw.xtl_handle ) dlclose(_xen->xlw.xtl_handle);
-    if ( _xen && _xen->xlw.xl_handle ) dlclose(_xen->xlw.xl_handle);
     xen_free_interface(_xen);
     *xen = NULL;
     return false;
