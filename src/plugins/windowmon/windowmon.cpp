@@ -244,7 +244,8 @@ static bool register_trap( drakvuf_t drakvuf, json_object* profile_json, const c
 }
 
 windowmon::windowmon(drakvuf_t drakvuf, const windowmon_config* c, output_format_t output)
-    : format(output)
+    : drakvuf{drakvuf}
+    , format(output)
 {
     if ( !c->win32k_profile )
     {
@@ -261,12 +262,21 @@ windowmon::windowmon(drakvuf_t drakvuf, const windowmon_config* c, output_format
 
     assert(sizeof(traps) / sizeof(traps[0]) >= 1);
     if ( !register_trap(drakvuf, profile_json, "NtUserFindWindowEx", &traps[0], cb) )
+    {
+        json_object_put(profile_json);
         throw -1;
+    }
 
     json_object_put(profile_json);
 }
 
+windowmon::~windowmon()
+{
+    stop();
+}
+
 bool windowmon::stop_impl()
 {
+    drakvuf_remove_trap(drakvuf, &traps[0], nullptr);
     return true;
 }

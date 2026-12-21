@@ -311,7 +311,8 @@ done:
 }
 
 exmon::exmon(drakvuf_t drakvuf, output_format_t output)
-    : format{output}
+    : drakvuf{drakvuf}
+    , format{output}
 {
     if ( !drakvuf_get_kernel_symbol_rva(drakvuf, "KiDispatchException", &this->trap.breakpoint.rva) )
         throw -1;
@@ -341,10 +342,12 @@ exmon::exmon(drakvuf_t drakvuf, output_format_t output)
 
 exmon::~exmon()
 {
+    stop();
     g_free(this->offsets);
 }
 
 bool exmon::stop_impl()
 {
+    drakvuf_remove_trap(drakvuf, &this->trap, nullptr);
     return true;
 }
