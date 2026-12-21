@@ -1006,7 +1006,7 @@ status_t find_first_active_desktop(vmi_instance_t vmi, struct desktop* d)
     char* desk_name = NULL;
     GArray* winstas = g_array_new(true, true, sizeof(struct winsta*));
     /* Clean up function to free all dynamically allocated member fields */
-    g_array_set_clear_func(winstas, (GDestroyNotify) clear_winsta_container);
+    g_array_set_clear_func(winstas, clear_winsta_container);
 
     /* Gathers windows stations with all desktops by iterating over all procs */
     ret = retrieve_winstas_from_procs(vmi, winstas);
@@ -1071,7 +1071,8 @@ int scan_for_clickable_button(vmi_instance_t vmi, struct desktop* d,
 
     if (VMI_FAILURE == retrieve_window_addresses(vmi, d, &win_addresses))
     {
-        g_array_free(win_addresses, true);
+        if (win_addresses)
+            g_array_free(win_addresses, true);
         return -1;
     }
 
@@ -1093,19 +1094,24 @@ void free_wnd_container(struct wnd* w)
     free(w);
 }
 
-void clear_winsta_container(struct winsta** w)
+/*
+ * GArray destroy notify function for arrays holding struct winsta*:
+ * frees the winsta struct itself along with its dynamically allocated
+ * member fields.
+ */
+void clear_winsta_container(gpointer w)
 {
-    if (*w)
-    {
-        free((*w)->name);
-        free((*w)->desktops);
-    }
+    free_winsta_container(*(struct winsta**) w);
 }
 
 void free_winsta_container(struct winsta* w)
 {
-    clear_winsta_container(&w);
-    free(w);
+    if (w)
+    {
+        free(w->name);
+        free(w->desktops);
+        free(w);
+    }
 }
 
 void clear_desktop_container(struct desktop* d)
