@@ -111,7 +111,7 @@
 #include "linux_private.h"
 
 static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool clear_trap);
-static bool setup_mmap_trap(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+static bool setup_mmap_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_info_t* info);
 static bool write_shellcode_to_mmap_location(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 bool load_shellcode_from_file(linux_injector_t injector, const char* file);
 
@@ -181,10 +181,15 @@ event_response_t handle_shellcode(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             if (!write_shellcode_to_mmap_location(drakvuf, info))
                 return cleanup(drakvuf, info, true);
 
-            setup_mmap_trap(drakvuf, info);
-            info->regs->rip = injector->virtual_memory_addr;
-
+            // free the current trap before setting up the mmap trap, as
+            // free_bp_trap() resets injector->bp and would drop the pointer
+            // to the newly created trap otherwise
             free_bp_trap(drakvuf, injector, info->trap);
+
+            if (!setup_mmap_trap(drakvuf, injector, info))
+                return cleanup(drakvuf, info, false);
+
+            info->regs->rip = injector->virtual_memory_addr;
 
             event = VMI_EVENT_RESPONSE_SET_REGISTERS;
             break;
@@ -249,9 +254,8 @@ static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bo
     return override_step(base_injector, STEP5, VMI_EVENT_RESPONSE_SET_REGISTERS);
 }
 
-static bool setup_mmap_trap(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+static bool setup_mmap_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_info_t* info)
 {
-    linux_injector_t injector = info->trap->data;
 
     injector->bp = g_malloc0(sizeof(drakvuf_trap_t));
 

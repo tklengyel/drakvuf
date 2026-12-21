@@ -278,7 +278,7 @@ event_response_t handle_write_file(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
             // remove the initial trap here
             free_bp_trap(drakvuf, injector, info->trap);
-            drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+            drakvuf_interrupt(drakvuf, SIGINT);
 
             return VMI_EVENT_RESPONSE_NONE;
         }
