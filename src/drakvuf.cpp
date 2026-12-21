@@ -241,7 +241,6 @@ drakvuf_c::drakvuf_c(const char* domain,
     if (!success)
     {
         drakvuf_close(drakvuf, leave_paused);
-        g_slist_free(ignored_processes);
         throw std::runtime_error("drakvuf_init() failed");
     }
 
