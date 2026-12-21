@@ -737,7 +737,7 @@ static int run(int argc, char** argv)
                 context_based_interception = true;
                 break;
             case opt_context_interception_processes:
-                context_processes.reset(g_slist_prepend(context_processes.get(), optarg));
+                context_processes.reset(g_slist_prepend(context_processes.release(), optarg));
                 break;
             case opt_termination_timeout:
                 termination_timeout = atoi(optarg);
