@@ -137,6 +137,8 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
 {
     int ret = -1;
 
+    qc->drakvuf = NULL;
+
     /* Creates a socket */
     qc->fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
@@ -223,10 +225,30 @@ int qmp_init_conn(qmp_connection* qc,  const char* path)
     return 0;
 }
 
+/* Uses the QMP connection of DRAKVUF instead of one of our own */
+void qmp_init_shared_conn(qmp_connection* qc, drakvuf_t drakvuf)
+{
+    memset(qc, 0, sizeof(*qc));
+    qc->drakvuf = drakvuf;
+    qc->fd = -1;
+    qc->is_connected = true;
+}
+
 /* Sends the given data to the QMPConnection and reads the response */
 int qmp_communicate_json(qmp_connection* qc, struct json_object* in,
     struct json_object** out)
 {
+    if (qc->drakvuf)
+    {
+        if (!drakvuf_qmp_execute(qc->drakvuf, in, out))
+        {
+            fprintf(stderr, "QMP command failed: %s\n", json_object_to_json_string(in));
+            return -1;
+        }
+
+        return 0;
+    }
+
     const char* in_str = json_object_to_json_string_ext(in,
             JSON_C_TO_STRING_SPACED);
 
@@ -249,6 +271,21 @@ int qmp_communicate_json(qmp_connection* qc, struct json_object* in,
 /* Sends the given data to the QMPConnection and reads the response */
 int qmp_communicate(qmp_connection* qc, const char* in, char** out)
 {
+    if (qc->drakvuf)
+    {
+        struct json_object* command = json_tokener_parse(in);
+        struct json_object* response = NULL;
+        int ret = command ? qmp_communicate_json(qc, command, &response) : -1;
+
+        if (!ret && out)
+            *out = strdup(json_object_to_json_string(response));
+        if (response)
+            json_object_put(response);
+        if (command)
+            json_object_put(command);
+
+        return ret;
+    }
 
     int ret = write(qc->fd, in, strlen(in));
     if (ret == -1)
@@ -278,5 +315,9 @@ int qmp_communicate(qmp_connection* qc, const char* in, char** out)
 /* Clean-up */
 int qmp_close_conn(qmp_connection* qc)
 {
+    /* DRAKVUF's connection is not ours to close */
+    if (qc->drakvuf)
+        return 0;
+
     return close(qc->fd);
 }

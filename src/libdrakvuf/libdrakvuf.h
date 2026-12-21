@@ -377,6 +377,32 @@ uint64_t drakvuf_get_limited_traps_ttl(drakvuf_t drakvuf) NOEXCEPT;
  */
 void drakvuf_set_lazy_disarm(drakvuf_t drakvuf, uint32_t hits) NOEXCEPT;
 
+/*
+ * A QMP monitor of the device model for this process: one connection, shared by the engine and the plugins.
+ * path is the UNIX socket of a monitor that nobody else uses (a monitor serves one client at a time, and libxl
+ * needs its own for its operations), for QEMU:
+ *   -chardev socket,id=drakvuf-qmp,path=<path>,server=on,wait=off -mon chardev=drakvuf-qmp,mode=control
+ * Call drakvuf_qmp_connect() before the plugins start.
+ */
+bool drakvuf_qmp_connect(drakvuf_t drakvuf, const char* path) NOEXCEPT;
+bool drakvuf_qmp_is_connected(drakvuf_t drakvuf) NOEXCEPT;
+
+/*
+ * Send a command ({"execute": ..., "arguments": ...}) and wait for the response to it. The command stays the
+ * caller's; its "id" member is ours and is not kept. On success *response (if asked for) is the response,
+ * {"return": ...} or {"error": ...}, for the caller to json_object_put().
+ * May be called from any thread; commands of different threads do not mix.
+ */
+bool drakvuf_qmp_execute(drakvuf_t drakvuf, json_object* command, json_object** response) NOEXCEPT;
+
+/*
+ * Events of the device model. The callback runs in the thread that runs drakvuf_loop(), with the "data" member
+ * of the event (NULL if it has none), valid for the call. Add and remove listeners from that thread only.
+ */
+typedef void (*drakvuf_qmp_event_cb_t)(drakvuf_t drakvuf, const char* event, json_object* data, void* user_data);
+void drakvuf_qmp_add_event_listener(drakvuf_t drakvuf, const char* event, drakvuf_qmp_event_cb_t cb, void* user_data) NOEXCEPT;
+void drakvuf_qmp_remove_event_listener(drakvuf_t drakvuf, drakvuf_qmp_event_cb_t cb, void* user_data) NOEXCEPT;
+
 const char* drakvuf_get_json_wow_path(drakvuf_t drakvuf) NOEXCEPT;
 json_object* drakvuf_get_json_wow(drakvuf_t drakvuf) NOEXCEPT;
 

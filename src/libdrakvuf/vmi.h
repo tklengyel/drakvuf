@@ -122,6 +122,10 @@
 bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep);
 void close_vmi(drakvuf_t drakvuf);
 
+/* Following the writes of the device model to frames with a shadow copy, through the QMP connection */
+bool dm_write_start(drakvuf_t drakvuf);
+void dm_write_stop(drakvuf_t drakvuf);
+
 void drakvuf_vmi_event_callback (int fd, void* data);
 
 bool inject_trap(drakvuf_t drakvuf,

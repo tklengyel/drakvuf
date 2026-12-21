@@ -111,8 +111,13 @@
 #include <atomic>
 #include <mutex>
 
-/* Injects random HID events or events specified in a template file */
-int hid_inject(const char* sock_path, const char* template_path,
+#include <libdrakvuf/libdrakvuf.h>
+
+/*
+ * Injects random HID events or events specified in a template file. The commands go through the QMP connection
+ * of DRAKVUF if it has one (--qmp-socket), else through a connection of our own to sock_path
+ */
+int hid_inject(drakvuf_t drakvuf, const char* sock_path, const char* template_path,
     bool is_rand_clicks, std::atomic<uint32_t>* coords,
     std::atomic<bool>* has_to_stop);
 

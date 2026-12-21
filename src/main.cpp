@@ -262,6 +262,13 @@ static void print_usage()
         "\t                           Keep a breakpoint armed after its last trap is removed, until it gets <hits>\n"
         "\t                           hits without traps or its page is accessed as data; saves re-arming\n"
         "\t                           breakpoints that get a new trap soon (return traps). 0: off (default)\n"
+        "\t --qmp-socket <path>\n"
+        "\t                           Socket of a QMP monitor of the device model that is DRAKVUF's alone\n"
+        "\t                           (QEMU: -chardev socket,id=c,path=<path>,server=on,wait=off -mon chardev=c,mode=control).\n"
+        "\t                           Plugins that talk to the device model use it instead of libxl's monitor.\n"
+        "\t                           A device model that reports its writes to guest memory (QEMU with\n"
+        "\t                           xen-dm-write-watch) is followed through it: breakpoints stay correct\n"
+        "\t                           on pages that the guest fills by device I/O\n"
 #if defined(ENABLE_PLUGIN_FILEDELETE) || defined(ENABLE_PLUGIN_FILEEXTRACTOR)
         "\t -D <file dump folder>     Folder where extracted files should be stored at\n"
 #endif
@@ -505,6 +512,7 @@ static int run(int argc, char** argv)
     std::set<uint64_t> ignored_processes;
     bool enable_active_callback_check = false;
     uint32_t lazy_disarm_hits = 0;
+    const char* qmp_socket = nullptr;
 
 #ifdef ENABLE_PLUGIN_BSODMON
     bool bsodmon_ignore_stop = false;
@@ -599,6 +607,7 @@ static int run(int argc, char** argv)
         opt_crashdump_dir,
         opt_enable_active_callback_check,
         opt_lazy_disarm,
+        opt_qmp_socket,
         opt_exit_injection_thread,
         opt_unixsocketmon_max_size,
         opt_rebootmon_abort_on_power_off,
@@ -691,6 +700,7 @@ static int run(int argc, char** argv)
         {"crashdump-dir", required_argument, NULL, opt_crashdump_dir},
         {"enable-active-callback-check", no_argument, NULL, opt_enable_active_callback_check},
         {"lazy-disarm", required_argument, NULL, opt_lazy_disarm},
+        {"qmp-socket", required_argument, NULL, opt_qmp_socket},
         {"exit-injection-thread", no_argument, NULL, opt_exit_injection_thread},
         {"unixsocketmon-max-size-print", required_argument, NULL, opt_unixsocketmon_max_size},
         {"rebootmon-abort-on-power-off", no_argument, NULL, opt_rebootmon_abort_on_power_off},
@@ -1129,6 +1139,9 @@ static int run(int argc, char** argv)
             case opt_lazy_disarm:
                 lazy_disarm_hits = strtoul(optarg, NULL, 0);
                 break;
+            case opt_qmp_socket:
+                qmp_socket = optarg;
+                break;
             default:
                 if (isalnum(c))
                     fprintf(stderr, "Unrecognized option: %c\n", c);
@@ -1190,6 +1203,7 @@ static int run(int argc, char** argv)
                 libdrakvuf_get_userid,
                 enable_active_callback_check
             );
+        drakvuf->connect_qmp(qmp_socket);
     }
     catch (const std::exception& e)
     {

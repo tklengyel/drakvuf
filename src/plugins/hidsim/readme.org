@@ -58,6 +58,8 @@ device_model_args = [
 EOF
 #+END_SRC
 
+Give DRAKVUF such a socket with ~--qmp-socket /run/xen/win7-sock-qmp~ and ~hidsim~ sends its commands through DRAKVUF's connection to it. Without the option the plugin connects to ~/run/xen/qmp-libxl-<domID>~ itself and keeps that monitor busy while it runs: a monitor serves one client at a time, so ~libxl~ cannot talk to the device model of the domain in the meantime (~xl qemu-monitor-command~, saving the domain, device hotplug).
+
 To manually test QMP, one can connect to the Unix domain socket with ~netcat~ or ~telnet~:
 
 #+BEGIN_SRC shell

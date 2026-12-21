@@ -112,6 +112,8 @@
 #include <json-c/json_object.h>
 #include <stdbool.h>
 
+#include <libdrakvuf/libdrakvuf.h>
+
 /* QMP-command string templates */
 #define QMP_EXEC_CAPABILITIES "{ \"execute\": \"qmp_capabilities\" }"
 #define QMP_SUCCESS "{\"return\": {}}\r\n"
@@ -122,6 +124,7 @@
 /* Connection to a QMP server */
 typedef struct qmp_connection
 {
+    drakvuf_t drakvuf; /* set: the commands go through DRAKVUF's connection, the fields below are not used */
     int fd;
     struct sockaddr_un sa;
     char buf[BUF_SIZE];
@@ -133,6 +136,11 @@ typedef struct qmp_connection
  * unix domain socket
  */
 int qmp_init_conn(qmp_connection* qc,  char const* path);
+
+/*
+ * Uses the QMP connection of DRAKVUF (--qmp-socket) instead of one of our own
+ */
+void qmp_init_shared_conn(qmp_connection* qc, drakvuf_t drakvuf);
 
 /* Sends the given data to the QMPConnection */
 int qmp_communicate_json(qmp_connection* qc, json_object* in, json_object** out);

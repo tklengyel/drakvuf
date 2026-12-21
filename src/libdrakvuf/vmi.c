@@ -102,6 +102,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -109,6 +110,7 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/prctl.h>
+#include <sys/mman.h>
 #include <inttypes.h>
 #include <glib.h>
 #include <err.h>
@@ -124,6 +126,7 @@
 #include "private.h"
 #include "libdrakvuf.h"
 #include "vmi.h"
+#include "qmp.h"
 
 static uint8_t bp = TRAP;
 
@@ -743,6 +746,261 @@ static bool lazy_disarm_on_guard(drakvuf_t drakvuf, addr_t gfn)
 }
 
 /*
+ * Writes of the device model (the I/O of emulated devices) go to guest memory directly: no view and no access
+ * permission of ours applies to them, so the shadow copy of a written frame would keep the old content. A device
+ * model that can watch its writes (QEMU's xen-dm-write-watch, see its docs/interop/xen-dm-write-watch.rst) is
+ * asked to through the QMP connection. We share two bitmaps with it, a bit per guest frame each. Ours is set while
+ * the frame has a shadow copy in use. After a write to such a frame the device model sets the bit of the frame in
+ * its bitmap and revokes all access to the frame in our execution view. It tells us nothing and the guest runs on:
+ * the copy is out of date but out of reach. A vCPU that gets to the frame comes to us with an access violation,
+ * and the bit of the device model tells us to bring the copy up to date first (dm_write_revoked()).
+ */
+#define DM_WRITE_FDNAME "drakvuf-dm-write"
+
+static void dm_write_watch(drakvuf_t drakvuf, addr_t gfn, bool on)
+{
+    if (!drakvuf->dm_bitmap || gfn >= drakvuf->dm_frames)
+        return;
+
+    /* The device model reads the bitmap while we change it */
+    if (on)
+        __atomic_or_fetch(&drakvuf->dm_bitmap[gfn / 8], (uint8_t)(1u << (gfn % 8)), __ATOMIC_SEQ_CST);
+    else
+        __atomic_and_fetch(&drakvuf->dm_bitmap[gfn / 8], (uint8_t)~(1u << (gfn % 8)), __ATOMIC_SEQ_CST);
+}
+
+/* Execute a command with its arguments (taken over; NULL: none). Has the device model answered {"return": ...}? */
+static bool dm_write_command(drakvuf_t drakvuf, const char* name, json_object* arguments, int pass_fd)
+{
+    json_object* command = json_object_new_object();
+    json_object* response = NULL;
+    bool ok = false;
+
+    json_object_object_add(command, "execute", json_object_new_string(name));
+    if (arguments)
+        json_object_object_add(command, "arguments", arguments);
+
+    if (qmp_execute_fd(drakvuf, command, pass_fd, &response))
+    {
+        ok = json_object_object_get_ex(response, "return", NULL);
+        if (!ok)
+            PRINT_DEBUG("The device model answered %s to %s\n", json_object_to_json_string(response), name);
+        json_object_put(response);
+    }
+
+    json_object_put(command);
+    return ok;
+}
+
+/* The arguments of the commands that name our file descriptor in the device model */
+static json_object* dm_write_fdname(void)
+{
+    json_object* arguments = json_object_new_object();
+
+    json_object_object_add(arguments, "fdname", json_object_new_string(DM_WRITE_FDNAME));
+    return arguments;
+}
+
+/*
+ * The device model wrote to a frame that has a shadow copy. Handled as a write of the guest (post_mem_cb):
+ * breakpoints nobody waits for are disarmed, otherwise the copy is taken again and the breakpoints are put back
+ * where their instruction is still there.
+ */
+static void dm_write_refresh(drakvuf_t drakvuf, addr_t gfn)
+{
+    struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns, GSIZE_TO_POINTER(gfn));
+
+    if (remapped_gfn && remapped_gfn->active && !drakvuf->domain_gone && !lazy_disarm_on_guard(drakvuf, gfn))
+    {
+        /* Which bytes were written is not known: pa is past all breakpoints, reapply_breakpoint compares the instructions */
+        struct memcb_pass pass =
+        {
+            .drakvuf = drakvuf,
+            .gfn = gfn,
+            .pa = ((gfn + 1) << 12) - 1,
+        };
+
+        if (!refresh_shadow_copy(drakvuf->vmi, &pass))
+        {
+            fprintf(stderr, "Failed to refresh the shadow copy of GFN 0x%lx after a write of the device model\n", gfn);
+            drakvuf->interrupted = -1;
+        }
+    }
+
+    /* The frame stays watched for as long as its shadow copy is in use */
+    remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns, GSIZE_TO_POINTER(gfn));
+    if (!remapped_gfn || !remapped_gfn->active)
+        dm_write_watch(drakvuf, gfn, false);
+}
+
+/*
+ * Has the device model revoked the access to the frame, as its bitmap says? Then set ours again and bring the
+ * shadow copy up to date, with the guest stopped in between. The bit is cleared first and the device model sets it
+ * again after it has revoked the access, so a frame is not left with its access revoked and its bit clear. Access
+ * before the copy: a write of the device model while we are at it is then either in the copy taken afterwards or
+ * has its access revoked and its bit set, which is looked at once more before the guest runs.
+ */
+static bool dm_write_revoked(drakvuf_t drakvuf, addr_t gfn)
+{
+    if (!drakvuf->dm_bitmap || drakvuf->domain_gone || gfn >= drakvuf->dm_frames)
+        return false;
+
+    const uint8_t bit = 1u << (gfn % 8);
+    if (!(__atomic_fetch_and(&drakvuf->dm_revoked[gfn / 8], (uint8_t)~bit, __ATOMIC_SEQ_CST) & bit))
+        return false;
+
+    xen_pause(drakvuf->xen, drakvuf->domID);
+
+    do
+    {
+        const struct wrapper* s = (const struct wrapper*)g_hash_table_lookup(drakvuf->memaccess_lookup_gfn, GSIZE_TO_POINTER(gfn));
+
+        drakvuf->dm_restored++;
+        if (VMI_FAILURE == vmi_set_mem_event(drakvuf->vmi, gfn, s ? s->memaccess.access : VMI_MEMACCESS_N, drakvuf->altp2m_idx))
+        {
+            fprintf(stderr, "Failed to set the access to GFN 0x%lx again after a write of the device model\n", gfn);
+            drakvuf->interrupted = -1;
+            break;
+        }
+
+        if (drakvuf->dm_bitmap[gfn / 8] & bit)
+            dm_write_refresh(drakvuf, gfn);
+
+    } while (__atomic_fetch_and(&drakvuf->dm_revoked[gfn / 8], (uint8_t)~bit, __ATOMIC_SEQ_CST) & bit);
+
+    xen_resume(drakvuf->xen, drakvuf->domID);
+
+    return true;
+}
+
+static bool dm_write_bit_set(drakvuf_t drakvuf, addr_t gfn)
+{
+    return drakvuf->dm_bitmap && !drakvuf->domain_gone && gfn < drakvuf->dm_frames &&
+        (drakvuf->dm_revoked[gfn / 8] & (1u << (gfn % 8)));
+}
+
+/*
+ * We set the access to a frame in the execution view for reasons of our own as well (a trap added or removed, the
+ * remap of a new shadow copy). That would override an access the device model has revoked: the guest could reach a
+ * copy that is out of date and no access violation would tell us. So while the bit of the device model is set the
+ * frame stays without any access, whatever our traps ask for. The access violation of a vCPU that gets to the frame
+ * then sets the access of our traps and brings the copy up to date (dm_write_revoked()), once the change of our
+ * traps is complete and not here in the middle of it.
+ */
+static void dm_write_keep_revoked(drakvuf_t drakvuf, addr_t gfn)
+{
+    if (!dm_write_bit_set(drakvuf, gfn))
+        return;
+
+    if (VMI_FAILURE == vmi_set_mem_event(drakvuf->vmi, gfn, VMI_MEMACCESS_RWX, drakvuf->altp2m_idx))
+    {
+        fprintf(stderr, "Failed to keep the access to GFN 0x%lx revoked after a write of the device model\n", gfn);
+        drakvuf->interrupted = -1;
+    }
+}
+
+/*
+ * Set the access to a frame in the execution view as our traps ask for. The bit of the device model is looked at
+ * before, so that a revoked access is not opened at all, and after, for a write of the device model in between.
+ */
+static status_t dm_write_set_access(drakvuf_t drakvuf, addr_t gfn, vmi_mem_access_t access)
+{
+    if (dm_write_bit_set(drakvuf, gfn))
+    {
+        dm_write_keep_revoked(drakvuf, gfn);
+        return VMI_SUCCESS;
+    }
+
+    if (VMI_FAILURE == vmi_set_mem_event(drakvuf->vmi, gfn, access, drakvuf->altp2m_idx))
+        return VMI_FAILURE;
+
+    dm_write_keep_revoked(drakvuf, gfn);
+    return VMI_SUCCESS;
+}
+
+static void dm_write_mark_remapped(gpointer key, gpointer value, gpointer data)
+{
+    const struct remapped_gfn* remapped_gfn = (const struct remapped_gfn*)value;
+
+    if (remapped_gfn->active)
+        dm_write_watch((drakvuf_t)data, GPOINTER_TO_SIZE(key), true);
+}
+
+bool dm_write_start(drakvuf_t drakvuf)
+{
+    uint64_t frames = drakvuf->max_gpfn + 1;
+    /* Our bitmap, then the one of the device model */
+    size_t size = 2 * ((frames + 7) / 8);
+    uint8_t* bitmap = (uint8_t*)MAP_FAILED;
+    int bitmap_fd = -1;
+    bool ret = false;
+
+    if (drakvuf->dm_bitmap)
+        return true;
+
+    bitmap_fd = memfd_create(DM_WRITE_FDNAME, MFD_CLOEXEC);
+    if (bitmap_fd < 0 || ftruncate(bitmap_fd, size) < 0)
+        goto done;
+
+    bitmap = (uint8_t*)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, bitmap_fd, 0);
+    if (MAP_FAILED == bitmap)
+        goto done;
+
+    /* The bits are in place before the device model looks at them */
+    drakvuf->dm_bitmap = bitmap;
+    drakvuf->dm_revoked = bitmap + size / 2;
+    drakvuf->dm_frames = frames;
+    g_hash_table_foreach(drakvuf->remapped_gfns, dm_write_mark_remapped, drakvuf);
+
+    if (dm_write_command(drakvuf, "getfd", dm_write_fdname(), bitmap_fd))
+    {
+        json_object* arguments = dm_write_fdname();
+
+        json_object_object_add(arguments, "nr-frames", json_object_new_int64(frames));
+        json_object_object_add(arguments, "altp2m-view", json_object_new_int(drakvuf->altp2m_idx));
+
+        ret = dm_write_command(drakvuf, "xen-dm-write-watch", arguments, -1);
+        if (!ret)
+            dm_write_command(drakvuf, "closefd", dm_write_fdname(), -1);
+    }
+
+    if (ret)
+        PRINT_DEBUG("The device model watches its writes to %" PRIu64 " frames\n", frames);
+    else
+    {
+        /* Not an error: a device model without the command serves the plugins' commands all the same */
+        fprintf(stderr, "The device model does not report its writes to guest memory: a breakpoint page it writes to keeps its old content\n");
+        drakvuf->dm_bitmap = NULL;
+        drakvuf->dm_revoked = NULL;
+        drakvuf->dm_frames = 0;
+    }
+
+done:
+    if (!ret && MAP_FAILED != bitmap)
+        munmap(bitmap, size);
+    if (bitmap_fd >= 0)
+        close(bitmap_fd);
+    return ret;
+}
+
+/* Frames whose access is still revoked go with the view, which is destroyed after this */
+void dm_write_stop(drakvuf_t drakvuf)
+{
+    if (!drakvuf->dm_bitmap)
+        return;
+
+    PRINT_DEBUG("The access revoked by the device model after a write to a frame with a shadow copy was set again %" PRIu64 " times\n",
+        drakvuf->dm_restored);
+
+    dm_write_command(drakvuf, "xen-dm-write-unwatch", NULL, -1);
+
+    munmap(drakvuf->dm_bitmap, 2 * ((drakvuf->dm_frames + 7) / 8));
+    drakvuf->dm_bitmap = NULL;
+    drakvuf->dm_revoked = NULL;
+    drakvuf->dm_frames = 0;
+}
+
+/*
  * Is there a callback to call for this access: a memaccess trap of the page (PRE or POST), or for an execution
  * the traps of a breakpoint at the address (the simulated INT3)
  */
@@ -992,11 +1250,23 @@ static event_response_t pre_mem_cb(vmi_instance_t vmi, vmi_event_t* event)
     UNUSED(vmi);
     drakvuf_t drakvuf = (drakvuf_t)event->data;
     drakvuf_lock_and_get_vmi(drakvuf);
+    event_response_t ret = 0;
+
+    /*
+     * Has the device model revoked the access after a write to the frame? The copy is up to date then and the
+     * vCPU retries; an access that a trap of ours is for comes again.
+     */
+    if (event->slat_id == drakvuf->altp2m_idx && dm_write_revoked(drakvuf, event->mem_event.gfn))
+    {
+        drakvuf_release_vmi(drakvuf);
+        return 0;
+    }
+
     /*
      * A lazily armed breakpoint page accessed as data: its guards and remap are gone, let the vCPU retry
      * the access (another memaccess trap on the page, if any, then gets the event as usual)
      */
-    event_response_t ret = lazy_disarm_on_guard(drakvuf, event->mem_event.gfn) ? 0 : _pre_mem_cb(drakvuf, event);
+    ret = lazy_disarm_on_guard(drakvuf, event->mem_event.gfn) ? 0 : _pre_mem_cb(drakvuf, event);
     drakvuf_release_vmi(drakvuf);
     return ret;
 }
@@ -1607,6 +1877,7 @@ static void disarm_memtrap(drakvuf_t drakvuf, struct wrapper* container)
                 GSIZE_TO_POINTER(container->memaccess.gfn));
         if ( remapped_gfn )
             remapped_gfn->active = 0;
+        dm_write_watch(drakvuf, container->memaccess.gfn, false);
     }
     else
     {
@@ -1618,8 +1889,6 @@ static void disarm_memtrap(drakvuf_t drakvuf, struct wrapper* container)
 void remove_trap(drakvuf_t drakvuf,
     const drakvuf_trap_t* trap)
 {
-    vmi_instance_t vmi = drakvuf->vmi;
-
     switch (trap->type)
     {
         case BREAKPOINT:
@@ -1696,7 +1965,7 @@ void remove_trap(drakvuf_t drakvuf,
             if ( update_access == container->memaccess.access )
                 break;
 
-            ret = vmi_set_mem_event(vmi, container->memaccess.gfn, update_access, drakvuf->altp2m_idx);
+            ret = dm_write_set_access(drakvuf, container->memaccess.gfn, update_access);
             if (VMI_SUCCESS == ret)
             {
                 PRINT_DEBUG("Successfully set access to %c%c%c on GFN 0x%lx!\n",
@@ -1790,7 +2059,7 @@ bool inject_trap_mem(drakvuf_t drakvuf, drakvuf_trap_t* trap, bool guard2)
         {
 
             vmi_mem_access_t update_access = (s->memaccess.access | trap->memaccess.access);
-            status_t ret = vmi_set_mem_event(drakvuf->vmi, trap->memaccess.gfn, update_access, drakvuf->altp2m_idx);
+            status_t ret = dm_write_set_access(drakvuf, trap->memaccess.gfn, update_access);
 
             if ( ret == VMI_FAILURE )
             {
@@ -1819,7 +2088,7 @@ bool inject_trap_mem(drakvuf_t drakvuf, drakvuf_trap_t* trap, bool guard2)
          */
         s->memaccess.guard2 = guard2;
 
-        status_t ret = vmi_set_mem_event(drakvuf->vmi, trap->memaccess.gfn, trap->memaccess.access, drakvuf->altp2m_idx);
+        status_t ret = dm_write_set_access(drakvuf, trap->memaccess.gfn, trap->memaccess.access);
         if ( ret == VMI_FAILURE )
         {
             PRINT_DEBUG("*** FAILED TO SET MEMORY TRAP @ PAGE %lu ***\n",
@@ -1925,6 +2194,9 @@ bool inject_trap_pa(drakvuf_t drakvuf,
             remapped_gfn);
     }
 
+    /* Before the copy is taken: the device model has to report its writes to the frame from here on */
+    dm_write_watch(drakvuf, current_gfn, true);
+
     /*
      * The page may have been remapped previously but if it has no active traps
      * then the contents may be stale, so we copy it in that case just to make sure
@@ -1959,6 +2231,10 @@ bool inject_trap_pa(drakvuf_t drakvuf,
             PRINT_DEBUG("%s: Failed to change gfn on view %u\n", __FUNCTION__, drakvuf->altp2m_idx);
             goto err_exit;
         }
+
+        /* The remap has set the access as well */
+        dm_write_keep_revoked(drakvuf, current_gfn);
+
         if (VMI_FAILURE == vmi_slat_change_gfn(
                 drakvuf->vmi, drakvuf->altp2m_idr, remapped_gfn->r, drakvuf->sink_page_gfn))
         {
@@ -2646,6 +2922,8 @@ void close_vmi(drakvuf_t drakvuf)
 
     xen_pause(drakvuf->xen, drakvuf->domID);
 
+    /* With the domain paused by us: the shadow copies stay in place for a while yet */
+    dm_write_stop(drakvuf);
     drop_vmi_of_gone_domain(drakvuf);
 
     if (drakvuf->vmi)

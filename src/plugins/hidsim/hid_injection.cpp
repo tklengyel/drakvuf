@@ -864,7 +864,7 @@ static int hid_cleanup(qmp_connection* qc, int fd, FILE* f)
 }
 
 /* Worker thread function */
-int hid_inject(const char* sock_path, const char* template_path, bool is_rand_clicks,
+int hid_inject(drakvuf_t drakvuf, const char* sock_path, const char* template_path, bool is_rand_clicks,
     std::atomic<uint32_t>* coords, std::atomic<bool>* has_to_stop)
 {
     /* Initializes qmp connection */
@@ -873,7 +873,11 @@ int hid_inject(const char* sock_path, const char* template_path, bool is_rand_cl
     int fd = -1;
     FILE* f = NULL;
 
-    if (qmp_init_conn(&qc, sock_path) < 0)
+    if (drakvuf_qmp_is_connected(drakvuf))
+    {
+        qmp_init_shared_conn(&qc, drakvuf);
+    }
+    else if (qmp_init_conn(&qc, sock_path) < 0)
     {
         fprintf(stderr, "[HIDSIM] [INJECTOR] Could not connect to Unix Domain Socket %s.\n",
             sock_path);
