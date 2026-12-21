@@ -132,10 +132,90 @@ static void free_module_info(module_info_t* module_info)
     g_slice_free(module_info_t, module_info);
 }
 
+/* Key wrapping LDR_DATA_TABLE_ENTRY.Flink target addresses, used to detect
+ * cycles in the module list: a guest (e.g., via DKOM) can corrupt a link so
+ * that it points back into the list without ever returning to the head,
+ * which would otherwise make naive traversal spin forever. */
+typedef struct module_list_addr_key
+{
+    addr_t addr;
+} module_list_addr_key_t;
+
+static gboolean module_list_addr_key_equal(gconstpointer a, gconstpointer b)
+{
+    const module_list_addr_key_t* ka = (const module_list_addr_key_t*)a;
+    const module_list_addr_key_t* kb = (const module_list_addr_key_t*)b;
+    return ka->addr == kb->addr;
+}
+
+static guint module_list_addr_key_hash(gconstpointer a)
+{
+    addr_t addr = ((const module_list_addr_key_t*)a)->addr;
+    return (guint)(addr ^ (addr >> 32));
+}
+
+/* Marks addr as walked in visited and returns FALSE when it was already
+ * present, i.e., the module list links back into itself and forms a cycle;
+ * callers must then stop walking. */
+static gboolean module_list_entry_is_fresh(GHashTable* visited, addr_t addr)
+{
+    module_list_addr_key_t* key = g_new(module_list_addr_key_t, 1);
+    key->addr = addr;
+    if (!g_hash_table_add(visited, key))
+    {
+        /* Already walked this entry: the list forms a cycle */
+        PRINT_DEBUG("Module list forms a cycle at 0x%" PRIx64 ", aborting enumeration\n", addr);
+        g_free(key);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Allocates the module_info_t for one walked entry, invokes the visitor and
+ * handles freeing: on allocation failure the names are freed directly and the
+ * visitor is skipped. *need_stop and *success are initialized before the
+ * visitor runs, so callers see the defaults (false/true) even when the
+ * allocation failed and the visitor was never invoked. */
+static void invoke_module_visitor(drakvuf_t drakvuf, addr_t base_addr, uint32_t size,
+    unicode_string_t* base_name, unicode_string_t* full_name,
+    process_module_visitor_t visitor_func, void* visitor_ctx,
+    bool* need_stop, bool* success)
+{
+    bool need_free = true;
+    *need_stop = false;
+    *success = true;
+
+    module_info_t* module_info = (module_info_t*)g_slice_alloc0( sizeof( module_info_t ) );
+    if (module_info)
+    {
+        module_info->base_addr = base_addr;
+        module_info->size      = size;
+        module_info->base_name = base_name;
+        module_info->full_name = full_name;
+
+        *success = visitor_func(drakvuf, module_info, &need_free, need_stop, visitor_ctx);
+
+        if (need_free)
+            free_module_info(module_info);
+    }
+    else
+    {
+        vmi_free_unicode_str(base_name);
+        if (full_name)
+            vmi_free_unicode_str(full_name);
+    }
+}
+
 bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, access_context_t* ctx, process_module_visitor_t visitor_func, void* visitor_ctx)
 {
     vmi_instance_t vmi = drakvuf->vmi;
     addr_t next_module = module_list_head;
+
+    /* Guard against corrupted module lists (e.g., links clobbered by DKOM into
+     * a cycle that never returns to the list head) by tracking every entry we
+     * walk past and stopping as soon as one is revisited. */
+    GHashTable* visited_modules = g_hash_table_new_full(module_list_addr_key_hash, module_list_addr_key_equal, g_free, NULL);
+    bool ret = true;
 
     /* walk the module list */
     while (1)
@@ -144,72 +224,78 @@ bool win_enumerate_module_info_ctx(drakvuf_t drakvuf, addr_t module_list_head, a
         addr_t tmp_next = 0;
         ctx->addr = next_module;
         if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &tmp_next))
-            return false;
+        {
+            ret = false;
+            break;
+        }
 
         /* if we are back at the list head, we are done */
         if (module_list_head == tmp_next || !tmp_next)
             break;
 
+        if (!module_list_entry_is_fresh(visited_modules, tmp_next))
+            break;
+
+        addr_t base_addr = 0;
         ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_DLLBASE];
-        addr_t base_addr;
-        if (vmi_read_addr(vmi, ctx, &base_addr) == VMI_SUCCESS)
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &base_addr))
         {
-            uint32_t size = 0;
-            ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
-            if (vmi_read_32(vmi, ctx, &size) == VMI_SUCCESS)
-            {
-                ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_BASEDLLNAME];
-                unicode_string_t* base_name = drakvuf_read_unicode_common(drakvuf, ctx);
+            next_module = tmp_next;
+            continue;
+        }
 
-                if (base_name)
-                {
-                    PRINT_DEBUG("Found module %s at 0x%lx\n", base_name->contents, base_addr);
+        uint32_t size = 0;
+        ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
+        if (VMI_FAILURE == vmi_read_32(vmi, ctx, &size))
+        {
+            next_module = tmp_next;
+            continue;
+        }
 
-                    ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_FULLDLLNAME];
-                    unicode_string_t* full_name = drakvuf_read_unicode_common(drakvuf, ctx);
+        ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_BASEDLLNAME];
+        unicode_string_t* base_name = drakvuf_read_unicode_common(drakvuf, ctx);
+        if (!base_name)
+        {
+            next_module = tmp_next;
+            continue;
+        }
 
-                    bool need_free = true;
-                    bool need_stop = false;
-                    bool success = true;
-                    module_info_t* module_info = (module_info_t*)g_slice_alloc0( sizeof( module_info_t ) );
-                    if (module_info)
-                    {
-                        module_info->base_addr = base_addr;
-                        module_info->size      = size;
-                        module_info->base_name = base_name;
-                        module_info->full_name = full_name;
+        PRINT_DEBUG("Found module %s at 0x%lx\n", base_name->contents, base_addr);
 
-                        success = visitor_func(drakvuf, module_info, &need_free, &need_stop, visitor_ctx);
+        ctx->addr = next_module + drakvuf->offsets[LDR_DATA_TABLE_ENTRY_FULLDLLNAME];
+        unicode_string_t* full_name = drakvuf_read_unicode_common(drakvuf, ctx);
 
-                        if (need_free)
-                            free_module_info(module_info);
-                    }
-                    else
-                    {
-                        vmi_free_unicode_str(base_name);
-                        if (full_name)
-                            vmi_free_unicode_str(full_name);
-                    }
+        bool need_stop = false;
+        bool success = true;
+        invoke_module_visitor(drakvuf, base_addr, size, base_name, full_name, visitor_func, visitor_ctx, &need_stop, &success);
 
-                    if (need_stop)
-                        break;
+        if (need_stop)
+            break;
 
-                    if (!success)
-                        return false;
-                }
-            }
+        if (!success)
+        {
+            ret = false;
+            break;
         }
 
         next_module = tmp_next;
     }
 
-    return true;
+    g_hash_table_destroy(visited_modules);
+
+    return ret;
 }
 
 bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_head, access_context_t* ctx, process_module_visitor_t visitor_func, void* visitor_ctx)
 {
     vmi_instance_t vmi = drakvuf->vmi;
     addr_t next_module = module_list_head;
+
+    /* Guard against corrupted module lists (e.g., links clobbered by DKOM into
+     * a cycle that never returns to the list head) by tracking every entry we
+     * walk past and stopping as soon as one is revisited. */
+    GHashTable* visited_modules = g_hash_table_new_full(module_list_addr_key_hash, module_list_addr_key_equal, g_free, NULL);
+    bool ret = true;
 
     /* walk the module list */
     while (1)
@@ -218,66 +304,66 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
         uint32_t tmp_next = 0;
         ctx->addr = next_module;
         if (VMI_FAILURE == vmi_read_32(vmi, ctx, &tmp_next))
-            return false;
+        {
+            ret = false;
+            break;
+        }
 
         /* if we are back at the list head, we are done */
         if (module_list_head == tmp_next || !tmp_next)
             break;
 
-        ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_DLLBASE];
+        if (!module_list_entry_is_fresh(visited_modules, tmp_next))
+            break;
+
         uint32_t base_addr = 0;
-        if (vmi_read_32(vmi, ctx, &base_addr) == VMI_SUCCESS)
+        ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_DLLBASE];
+        if (VMI_FAILURE == vmi_read_32(vmi, ctx, &base_addr))
         {
-            uint32_t size = 0;
-            ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
-            if (vmi_read_32(vmi, ctx, &size) == VMI_SUCCESS)
-            {
-                ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_BASEDLLNAME];
-                unicode_string_t* base_name = drakvuf_read_unicode32_common(drakvuf, ctx);
+            next_module = tmp_next;
+            continue;
+        }
 
-                if (base_name)
-                {
-                    PRINT_DEBUG("Found WOW64 module %s at 0x%x\n", base_name->contents, base_addr);
+        uint32_t size = 0;
+        ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_SIZEOFIMAGE];
+        if (VMI_FAILURE == vmi_read_32(vmi, ctx, &size))
+        {
+            next_module = tmp_next;
+            continue;
+        }
 
-                    ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_FULLDLLNAME];
-                    unicode_string_t* full_name = drakvuf_read_unicode32_common(drakvuf, ctx);
+        ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_BASEDLLNAME];
+        unicode_string_t* base_name = drakvuf_read_unicode32_common(drakvuf, ctx);
+        if (!base_name)
+        {
+            next_module = tmp_next;
+            continue;
+        }
 
-                    bool need_free = true;
-                    bool need_stop = false;
-                    bool success = true;
-                    module_info_t* module_info = (module_info_t*)g_slice_alloc0( sizeof( module_info_t ) );
-                    if (module_info)
-                    {
-                        module_info->base_addr = base_addr;
-                        module_info->size      = size;
-                        module_info->base_name = base_name;
-                        module_info->full_name = full_name;
+        PRINT_DEBUG("Found WOW64 module %s at 0x%x\n", base_name->contents, base_addr);
 
-                        success = visitor_func(drakvuf, module_info, &need_free, &need_stop, visitor_ctx);
+        ctx->addr = next_module + drakvuf->wow_offsets[WOW_LDR_DATA_TABLE_ENTRY_FULLDLLNAME];
+        unicode_string_t* full_name = drakvuf_read_unicode32_common(drakvuf, ctx);
 
-                        if (need_free)
-                            free_module_info(module_info);
-                    }
-                    else
-                    {
-                        vmi_free_unicode_str(base_name);
-                        if (full_name)
-                            vmi_free_unicode_str(full_name);
-                    }
+        bool need_stop = false;
+        bool success = true;
+        invoke_module_visitor(drakvuf, base_addr, size, base_name, full_name, visitor_func, visitor_ctx, &need_stop, &success);
 
-                    if (need_stop)
-                        break;
+        if (need_stop)
+            break;
 
-                    if (!success)
-                        return false;
-                }
-            }
+        if (!success)
+        {
+            ret = false;
+            break;
         }
 
         next_module = tmp_next;
     }
 
-    return true;
+    g_hash_table_destroy(visited_modules);
+
+    return ret;
 }
 
 
