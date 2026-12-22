@@ -109,6 +109,14 @@
 namespace libhook
 {
 
+/**
+ * @brief Is this address on an executable user page of the current process.
+ *
+ * The guest chooses the return address of a call made in user mode: without this check the return breakpoint could
+ * land in kernel code or in a data page. An address in the middle of an instruction is not detected.
+ */
+bool is_user_code_address(drakvuf_t drakvuf, drakvuf_trap_info* info, addr_t addr);
+
 class ReturnHook : public BaseHook
 {
 public:
@@ -173,6 +181,13 @@ auto ReturnHook::create(drakvuf_t drakvuf, drakvuf_trap_info* info, cb_wrapper_t
     addr_t user_rsp = 0;
     bool user_mode_return = syscall_user_return &&
         drakvuf_get_syscall_return_point(drakvuf, info, &ret_addr, &user_rsp);
+
+    if ((user_mode_return || (info->regs->cs_sel & 3)) &&
+        !is_user_code_address(drakvuf, info, ret_addr))
+    {
+        PRINT_DEBUG("[LIBHOOK] return address 0x%lx is not in user code, not hooked\n", ret_addr);
+        return {};
+    }
 
     auto trap = new drakvuf_trap_t();
     trap->breakpoint.lookup_type = LOOKUP_DTB;

@@ -711,6 +711,32 @@ static void fill_common_event_trap_info(drakvuf_t drakvuf, drakvuf_trap_info_t* 
 
 static void breakpoint_release_pa_entry(drakvuf_t drakvuf, struct wrapper* container);
 
+/* Are all breakpoints of a gfn (its breakpoint_lookup_gfn list) lazily armed, with no traps left */
+static bool gfn_breakpoints_all_lazy(drakvuf_t drakvuf, GSList* pas)
+{
+    for (GSList* l = pas; l; l = l->next)
+    {
+        struct wrapper* c = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, l->data);
+        if (!c || c->traps || !c->lazy_armed)
+            return false;
+    }
+    return true;
+}
+
+/* Tear down the lazily armed breakpoints of a gfn (gfn_breakpoints_all_lazy) */
+static void release_lazy_gfn_breakpoints(drakvuf_t drakvuf, GSList* pas)
+{
+    flush_vmi(drakvuf);
+    GSList* copy = g_slist_copy(pas);
+    for (GSList* l = copy; l; l = l->next)
+    {
+        struct wrapper* c = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, l->data);
+        if (c)
+            breakpoint_release_pa_entry(drakvuf, c);
+    }
+    g_slist_free(copy);
+}
+
 /*
  * Lazy disarm: a read or write of a page whose breakpoints are all lazily armed (no traps) means the
  * page is used as data, or rewritten. Every further access would cost a guard event while no int3 hit
@@ -721,23 +747,9 @@ static bool lazy_disarm_on_guard(drakvuf_t drakvuf, addr_t gfn)
     if (!drakvuf->lazy_disarm_hits)
         return false;
     GSList* pas = (GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn));
-    if (!pas)
+    if (!pas || !gfn_breakpoints_all_lazy(drakvuf, pas))
         return false;
-    for (GSList* l = pas; l; l = l->next)
-    {
-        struct wrapper* c = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, l->data);
-        if (!c || c->traps || !c->lazy_armed)
-            return false;
-    }
-    flush_vmi(drakvuf);
-    GSList* copy = g_slist_copy(pas);
-    for (GSList* l = copy; l; l = l->next)
-    {
-        struct wrapper* c = (struct wrapper*)g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, l->data);
-        if (c)
-            breakpoint_release_pa_entry(drakvuf, c);
-    }
-    g_slist_free(copy);
+    release_lazy_gfn_breakpoints(drakvuf, pas);
     process_free_requests(drakvuf);
     return true;
 }
@@ -1508,6 +1520,22 @@ static event_response_t io_cb(vmi_instance_t vmi, vmi_event_t* event)
     return rsp;
 }
 
+/*
+ * The shadow page of a gfn may be free to take back (reclaim_shadow_pages): its last breakpoint was removed, or
+ * one was removed or became lazily armed and the rest may be only lazily kept. The record is checked again when
+ * it comes out of the queue.
+ */
+static void queue_shadow_reclaim(drakvuf_t drakvuf, xen_pfn_t gfn)
+{
+    struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
+            GSIZE_TO_POINTER(gfn));
+    if ( !remapped_gfn || remapped_gfn->queued )
+        return;
+
+    remapped_gfn->queued = true;
+    g_queue_push_tail(drakvuf->shadow_reclaim, GSIZE_TO_POINTER(gfn));
+}
+
 // Put the original byte back in the guest. A domain that is gone has nothing left to restore,
 // only the bookkeeping remains to be dropped
 static bool restore_breakpoint_byte(drakvuf_t drakvuf, const struct wrapper* container, const struct remapped_gfn* remapped_gfn)
@@ -1585,6 +1613,10 @@ static void breakpoint_release_pa_entry(drakvuf_t drakvuf, struct wrapper* conta
         }
 
         g_hash_table_remove(drakvuf->breakpoint_lookup_pa, GSIZE_TO_POINTER(container->breakpoint.pa));
+
+        /* The breakpoints left on the gfn may all be lazily armed ones: no trap of theirs goes any more */
+        if ( traps_on_gfn )
+            queue_shadow_reclaim(drakvuf, current_gfn);
     }
 }
 
@@ -1606,7 +1638,10 @@ static void disarm_memtrap(drakvuf_t drakvuf, struct wrapper* container)
         struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
                 GSIZE_TO_POINTER(container->memaccess.gfn));
         if ( remapped_gfn )
+        {
             remapped_gfn->active = 0;
+            queue_shadow_reclaim(drakvuf, container->memaccess.gfn);
+        }
     }
     else
     {
@@ -1645,6 +1680,7 @@ void remove_trap(drakvuf_t drakvuf,
             {
                 container->lazy_armed = true;
                 container->lazy_empty_hits = 0;
+                queue_shadow_reclaim(drakvuf, container->breakpoint.pa >> 12);
                 break;
             }
 
@@ -1860,16 +1896,82 @@ static void add_trap_to_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap, stru
             GSIZE_TO_POINTER(current_gfn), traps);
 }
 
-/* The record of a new shadow page, NULL when the domain already has MAX_SHADOW_PAGES of them */
-static struct remapped_gfn* alloc_remapped_gfn(drakvuf_t drakvuf)
+/*
+ * The shadow page for gfn, not in remapped_gfns yet: one taken back from another gfn, else a new page of the
+ * domain. NULL when the domain already has MAX_SHADOW_PAGES of them, in use and free together.
+ */
+static struct remapped_gfn* alloc_remapped_gfn(drakvuf_t drakvuf, xen_pfn_t gfn)
 {
-    if ( g_hash_table_size(drakvuf->remapped_gfns) >= MAX_SHADOW_PAGES )
+    struct remapped_gfn* remapped_gfn;
+
+    if ( drakvuf->free_shadow_pages )
+    {
+        remapped_gfn = (struct remapped_gfn*)drakvuf->free_shadow_pages->data;
+        drakvuf->free_shadow_pages = g_slist_delete_link(drakvuf->free_shadow_pages, drakvuf->free_shadow_pages);
+        drakvuf->free_shadow_count--;
+        // Its remap was undone when it was taken back; an entry of the old gfn may still be in the queue
+        remapped_gfn->o = gfn;
+        remapped_gfn->active = false;
+        remapped_gfn->queued = false;
+        return remapped_gfn;
+    }
+
+    if ( g_hash_table_size(drakvuf->remapped_gfns) + drakvuf->free_shadow_count >= MAX_SHADOW_PAGES )
     {
         PRINT_DEBUG("The limit of %u shadow pages is reached\n", MAX_SHADOW_PAGES);
         return NULL;
     }
 
-    return (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
+    remapped_gfn = (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
+    remapped_gfn->o = gfn;
+    remapped_gfn->r = ++(drakvuf->max_gpfn);
+
+    int rc = xen_populate_physmap(drakvuf->xen, drakvuf->domID, &remapped_gfn->r);
+    PRINT_DEBUG("Physmap populated? %i\n", rc);
+    if (!rc)
+    {
+        g_slice_free(struct remapped_gfn, remapped_gfn);
+        return NULL;
+    }
+
+    return remapped_gfn;
+}
+
+/*
+ * Take back the shadow pages of gfns without breakpoints (their remap undone) or with only lazily armed ones
+ * (torn down here), oldest first, once fewer than SHADOW_PAGES_SPARE are left below MAX_SHADOW_PAGES: without
+ * this the limit would stay reached for good once that many gfns ever had a breakpoint. Runs between events, so
+ * no callback uses a breakpoint torn down here. A gfn's page that could not be unmapped stays where it is.
+ */
+static void reclaim_shadow_pages(drakvuf_t drakvuf)
+{
+    while ( g_hash_table_size(drakvuf->remapped_gfns) > MAX_SHADOW_PAGES - SHADOW_PAGES_SPARE &&
+        !g_queue_is_empty(drakvuf->shadow_reclaim) && !drakvuf->domain_gone )
+    {
+        xen_pfn_t gfn = GPOINTER_TO_SIZE(g_queue_pop_head(drakvuf->shadow_reclaim));
+        struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)g_hash_table_lookup(drakvuf->remapped_gfns,
+                GSIZE_TO_POINTER(gfn));
+        if ( !remapped_gfn )
+            continue;
+        remapped_gfn->queued = false;
+
+        GSList* pas = (GSList*)g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn));
+        if ( pas )
+        {
+            // Queued again when a breakpoint of it is torn down or becomes lazily armed
+            if ( !gfn_breakpoints_all_lazy(drakvuf, pas) )
+                continue;
+            release_lazy_gfn_breakpoints(drakvuf, pas);
+        }
+
+        if ( remapped_gfn->active || g_hash_table_lookup(drakvuf->breakpoint_lookup_gfn, GSIZE_TO_POINTER(gfn)) )
+            continue;
+
+        g_hash_table_steal(drakvuf->remapped_gfns, GSIZE_TO_POINTER(gfn));
+        drakvuf->free_shadow_pages = g_slist_prepend(drakvuf->free_shadow_pages, remapped_gfn);
+        drakvuf->free_shadow_count++;
+        PRINT_DEBUG("Shadow page 0x%lx of gfn 0x%lx taken back\n", remapped_gfn->r, gfn);
+    }
 }
 
 bool inject_trap_pa(drakvuf_t drakvuf,
@@ -1904,21 +2006,9 @@ bool inject_trap_pa(drakvuf_t drakvuf,
 
     if ( !remapped_gfn )
     {
-        remapped_gfn = alloc_remapped_gfn(drakvuf);
+        remapped_gfn = alloc_remapped_gfn(drakvuf, current_gfn);
         if ( !remapped_gfn )
             goto err_exit;
-
-        remapped_gfn->o = current_gfn;
-        remapped_gfn->r = ++(drakvuf->max_gpfn);
-
-        int rc = xen_populate_physmap(drakvuf->xen, drakvuf->domID, &remapped_gfn->r);
-        PRINT_DEBUG("Physmap populated? %i\n", rc);
-        if (!rc)
-        {
-            g_slice_free(struct remapped_gfn, remapped_gfn);
-            remapped_gfn = NULL;
-            goto err_exit;
-        }
 
         g_hash_table_insert(drakvuf->remapped_gfns,
             GSIZE_TO_POINTER(remapped_gfn->o),
@@ -2339,6 +2429,10 @@ void drakvuf_vmi_event_callback (int fd, void* data)
         PRINT_DEBUG("Error waiting for events or timeout, quitting...\n");
         drakvuf->interrupted = -1;
     }
+    // Like the event callbacks: it changes the trap tables and, for lazily armed breakpoints, uses the VMI
+    drakvuf_lock_and_get_vmi(drakvuf);
+    reclaim_shadow_pages(drakvuf);
+    drakvuf_release_vmi(drakvuf);
 }
 
 static void drakvuf_poll(drakvuf_t drakvuf, unsigned int timeout)
@@ -2479,6 +2573,7 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     drakvuf->memaccess_lookup_gfn = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_wrapper);
     drakvuf->memaccess_lookup_trap = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->remapped_gfns = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_remapped_gfn);
+    drakvuf->shadow_reclaim = g_queue_new();
     drakvuf->remove_traps = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->injections_in_progress = g_hash_table_new(g_direct_hash, g_direct_equal);
     drakvuf->exclusive_injections = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -2723,6 +2818,22 @@ void close_vmi(drakvuf_t drakvuf)
 
         g_hash_table_destroy(drakvuf->remapped_gfns);
         drakvuf->remapped_gfns = NULL;
+    }
+
+    for (GSList* l = drakvuf->free_shadow_pages; l; l = l->next)
+    {
+        struct remapped_gfn* remapped_gfn = (struct remapped_gfn*)l->data;
+        xen_decrease_reservation(drakvuf->xen, drakvuf->domID, &remapped_gfn->r);
+        free_remapped_gfn(remapped_gfn);
+    }
+    g_slist_free(drakvuf->free_shadow_pages);
+    drakvuf->free_shadow_pages = NULL;
+    drakvuf->free_shadow_count = 0;
+
+    if (drakvuf->shadow_reclaim)
+    {
+        g_queue_free(drakvuf->shadow_reclaim);
+        drakvuf->shadow_reclaim = NULL;
     }
 
     if (drakvuf->debug)

@@ -574,6 +574,21 @@ void resolve_dll_targets(vmi_instance_t vmi, dll_t* dll_meta, addr_t process_dtb
     }
 
     resolve_exported_targets(vmi, &ctx, dll_meta);
+
+    // The guest controls the export directory (and a DLL with too few pages for an offset): a target outside the
+    // DLL could put a hook anywhere in the process, also in the middle of an instruction of a page that other
+    // processes share
+    addr_t dll_end = (dll_meta->v.mmvad.ending_vpn + 1) << 12;
+    for (auto& target : dll_meta->targets)
+    {
+        if (target.target_addr && (target.target_addr < dll_meta->v.real_dll_base || target.target_addr >= dll_end))
+        {
+            PRINT_DEBUG("[USERHOOK] %s: address 0x%lx is outside the DLL, not hooked\n", target.target_name.data(),
+                target.target_addr);
+            target.target_addr = 0;
+            target.state = HOOK_FAILED;
+        }
+    }
 }
 
 void trap_loaded_dll_targets(drakvuf_t drakvuf, dll_t* dll_meta, addr_t process_dtb, const proc_data_t& proc_data)
