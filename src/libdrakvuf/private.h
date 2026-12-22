@@ -156,6 +156,12 @@
  */
 #define MAX_SHADOW_PAGES 0x10000
 
+/*
+ * Shadow pages are taken back only between events (reclaim_shadow_pages), so this many are kept available for the
+ * breakpoints that the callbacks of the next events add
+ */
+#define SHADOW_PAGES_SPARE 0x1000
+
 struct fd_info
 {
     int fd;
@@ -257,6 +263,9 @@ struct drakvuf
 
     GHashTable* remapped_gfns; // Key: gfn
     // val: remapped gfn
+    GSList* free_shadow_pages; // struct remapped_gfn of shadow pages taken back from gfns, for new ones
+    unsigned int free_shadow_count;
+    GQueue* shadow_reclaim; // gfns whose shadow page may be taken back (struct remapped_gfn::queued), oldest first
 
     GHashTable* breakpoint_lookup_pa;   // key: PA of trap
     // val: struct breakpoint
@@ -388,6 +397,7 @@ struct remapped_gfn
     xen_pfn_t o;
     xen_pfn_t r;
     bool active;
+    bool queued; /* o is in drakvuf->shadow_reclaim */
 };
 
 void free_remapped_gfn(gpointer p);
