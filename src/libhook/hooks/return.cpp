@@ -108,6 +108,51 @@
 namespace libhook
 {
 
+// The end of the user half of the address space with 4-level paging
+constexpr addr_t USER_SPACE_END_IA32E = 0x800000000000ULL;
+
+// Does a paging entry map its range as user and, where paging has NX, executable
+static bool is_user_exec_entry(page_mode_t pm, addr_t entry)
+{
+    return VMI_GET_BIT(entry, 2) && (pm == VMI_PM_LEGACY || !VMI_GET_BIT(entry, 63));
+}
+
+// Are all entries of the page walk that map the page user entries and, where paging has NX, executable
+static bool is_user_code_page(page_mode_t pm, const page_info_t& page)
+{
+    switch (pm)
+    {
+        case VMI_PM_IA32E:
+            return is_user_exec_entry(pm, page.x86_ia32e.pml4e_value) &&
+                is_user_exec_entry(pm, page.x86_ia32e.pdpte_value) &&
+                (page.size == VMI_PS_1GB || is_user_exec_entry(pm, page.x86_ia32e.pgd_value)) &&
+                (page.size != VMI_PS_4KB || is_user_exec_entry(pm, page.x86_ia32e.pte_value));
+        case VMI_PM_PAE:
+            return is_user_exec_entry(pm, page.x86_pae.pgd_value) &&
+                (page.size != VMI_PS_4KB || is_user_exec_entry(pm, page.x86_pae.pte_value));
+        case VMI_PM_LEGACY:
+            return is_user_exec_entry(pm, page.x86_legacy.pgd_value) &&
+                (page.size != VMI_PS_4KB || is_user_exec_entry(pm, page.x86_legacy.pte_value));
+        default:
+            return false;
+    }
+}
+
+bool is_user_code_address(drakvuf_t drakvuf, drakvuf_trap_info* info, addr_t addr)
+{
+    page_mode_t pm = drakvuf_get_page_mode(drakvuf);
+    if (pm == VMI_PM_IA32E && addr >= USER_SPACE_END_IA32E)
+        return false;
+
+    page_info_t page = {};
+
+    vmi_instance_t vmi = drakvuf_lock_and_get_vmi(drakvuf);
+    status_t status = vmi_pagetable_lookup_extended(vmi, info->regs->cr3, addr, &page);
+    drakvuf_release_vmi(drakvuf);
+
+    return VMI_SUCCESS == status && is_user_code_page(pm, page);
+}
+
 ReturnHook::ReturnHook(drakvuf_t drakvuf, cb_wrapper_t cb, const char* display_name)
     : BaseHook(drakvuf),
       callback_(cb),
