@@ -101,6 +101,7 @@
  * https://github.com/tklengyel/drakvuf/COPYING)                           *
  *                                                                         *
  ***************************************************************************/
+#include <cstddef>
 #include <unordered_map>
 #include <set>
 #include "plugins/output_format.h"
@@ -191,6 +192,30 @@ static sha256_checksum_t& merge(sha256_checksum_t& s1, const sha256_checksum_t& 
     return s1;
 }
 
+static bool validate_pe_headers(const dos_header_t* dos_h, size_t buf_size, size_t& num_sections)
+{
+    if (!dos_h || buf_size < sizeof(dos_header_t) || dos_h->e_magic != 0x5A4D)
+        return false;
+
+    size_t e_lfanew = dos_h->e_lfanew;
+    if (e_lfanew < sizeof(dos_header_t) || e_lfanew > buf_size - sizeof(nt_headers_t))
+        return false;
+
+    auto nt = dos_h->get_nt_headers();
+    size_t opt_off = offsetof(nt_headers_t, optional_header);
+    size_t opt_size = nt->file_header.size_optional_header;
+    if (opt_size > buf_size - e_lfanew - opt_off)
+        return false;
+
+    size_t sec_off = e_lfanew + opt_off + opt_size;
+    size_t nsec = nt->file_header.num_sections;
+    if (nsec > (buf_size - sec_off) / sizeof(section_header_t))
+        return false;
+
+    num_sections = nsec;
+    return true;
+}
+
 /**
  * Enumerate PE sections with mem_execute and mem_not_paged flags.
  * Returns vector of <virtual address, aligned section size>
@@ -200,7 +225,11 @@ static std::vector<std::pair<addr_t, size_t>> get_pe_sections(void* module, addr
     std::vector<std::pair<addr_t, size_t>> out;
 
     auto dos_h = static_cast<dos_header_t*>(module);
-    for (size_t i = 0; i < dos_h->get_nt_headers()->file_header.num_sections; i++)
+    size_t num_sections = 0;
+    if (!validate_pe_headers(dos_h, VMI_PS_4KB, num_sections))
+        return out;
+
+    for (size_t i = 0; i < num_sections; i++)
     {
         auto section = dos_h->get_nt_headers()->get_section(i);
         // Some sections (PAGE, INIT) might not be present in memory, that's why
@@ -224,9 +253,8 @@ static sha256_checksum_t calc_checksum(drakvuf_t drakvuf, addr_t address, size_t
 {
     sha256_checksum_t out{ 0 };
 
-    auto aligned_size = align_by_page(size);
     auto intra_page_offset = address & (VMI_PS_4KB - 1);
-
+    auto aligned_size = align_by_page(size + intra_page_offset);
     auto num_pages = aligned_size / VMI_PS_4KB;
 
     std::vector<void*> access_ptrs(num_pages, nullptr);
