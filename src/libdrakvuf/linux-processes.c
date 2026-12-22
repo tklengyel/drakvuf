@@ -813,11 +813,14 @@ static bool linux_get_process_env_start_end(drakvuf_t drakvuf, addr_t process_ba
             && get_kernel_struct_field_pointer(drakvuf, mm_struct, MM_STRUCT_ENV_END, env_end));
 }
 
+#define MAX_ENVIRON_BUFFER_SIZE (16 * 1024 * 1024)
+
 static bool linux_get_process_environ_buffer(drakvuf_t drakvuf, addr_t process_base, addr_t process_dtb, void** buffer, size_t* size)
 {
     addr_t env_start, env_end;
     if (!linux_get_process_env_start_end(drakvuf, process_base, &env_start, &env_end) ||
-        !env_start || env_start >= env_end)
+        !env_start || env_start >= env_end ||
+        env_end - env_start > MAX_ENVIRON_BUFFER_SIZE)
     {
         PRINT_DEBUG("Failed to get env_start and env_end\n");
         return false;
