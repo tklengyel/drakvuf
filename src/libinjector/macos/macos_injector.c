@@ -152,6 +152,8 @@
 #define MACOS_SYS_WRITE  (MACOS_SYSCALL_CLASS_UNIX | 4)
 #define MACOS_SYS_OPEN   (MACOS_SYSCALL_CLASS_UNIX | 5)
 #define MACOS_SYS_CLOSE  (MACOS_SYSCALL_CLASS_UNIX | 6)
+#define MACOS_SYS_SIGACTION   (MACOS_SYSCALL_CLASS_UNIX | 46)
+#define MACOS_SYS_SIGPROCMASK (MACOS_SYSCALL_CLASS_UNIX | 48)
 #define MACOS_SYS_EXECVE (MACOS_SYSCALL_CLASS_UNIX | 59)
 
 /* A system call reports an error with the carry flag, the errno in RAX */
@@ -162,6 +164,14 @@
 
 /* Bound on what is written to the stack for the new program */
 #define MACOS_MAX_INJECTED_STRINGS 0x4000
+
+/* <sys/signal.h>: the signals, the two that cannot be changed, and "set the mask" for sigprocmask() */
+#define MACOS_NSIG        32
+#define MACOS_SIGKILL     9
+#define MACOS_SIGSTOP     17
+#define MACOS_SIG_SETMASK 3
+/* A zeroed struct __sigaction is SIG_DFL with no flags, and a zeroed sigset_t is the empty mask: 24 bytes hold both */
+#define MACOS_SIGNAL_ZEROES 3
 
 /* <sys/fcntl.h>: O_RDONLY, and O_WRONLY | O_CREAT | O_TRUNC */
 #define MACOS_OPEN_READ  0x0000
@@ -263,10 +273,12 @@ typedef struct macos_injector
     addr_t path_addr;               /* in the target's memory, and so in the child's */
     addr_t argv_addr;
     addr_t envp_addr;
+    addr_t zeroes_addr;             /* MACOS_SIGNAL_ZEROES zeroed quadwords, for the child's signal state */
 
     vmi_pid_t child_pid;
     bool parent_restored;
     bool child_done;
+    int child_signal;               /* the last signal the child was made to reset, MACOS_NSIG once its mask is */
     bool exec_issued;
     int error;                      /* errno of the system call that failed */
 
@@ -378,7 +390,8 @@ static void fail(macos_injector_t* injector, const char* reason)
 
 /*
  * Lays out, below the red zone of the thread's stack:
- *   the strings (path, arguments, environment), then argv[] and envp[], NULL-terminated.
+ *   the strings (path, arguments, environment), then argv[] and envp[], NULL-terminated,
+ *   then the zeroes the child resets its signals with.
  */
 static bool write_program_strings(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
@@ -411,7 +424,7 @@ static bool write_program_strings(macos_injector_t* injector, drakvuf_trap_info_
         strings_size += strlen(g_ptr_array_index(envp, i)) + 1;
     strings_size = (strings_size + 7) & ~7ULL;
 
-    size_t pointers = argv->len + 1 + envp->len + 1;
+    size_t pointers = argv->len + 1 + envp->len + 1 + MACOS_SIGNAL_ZEROES;
     size_t size = strings_size + pointers * sizeof(uint64_t);
 
     if ( size <= MACOS_MAX_INJECTED_STRINGS && info->regs->rsp > MACOS_RED_ZONE + size + 0x1000 )
@@ -445,6 +458,9 @@ static bool write_program_strings(macos_injector_t* injector, drakvuf_trap_info_
             offset += strlen(var) + 1;
         }
         table[slot++] = 0;
+
+        /* The block was allocated zeroed */
+        injector->zeroes_addr = base + strings_size + slot * sizeof(uint64_t);
 
         ACCESS_CONTEXT(ctx,
             .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -796,8 +812,24 @@ static event_response_t forked_child(macos_injector_t* injector, drakvuf_trap_in
         if ( !own_thread(injector, info, MACOS_THREAD_CHILD) )
             return VMI_EVENT_RESPONSE_NONE;
 
-        PRINT_DEBUG("[INJECTOR] PID %d: execve(%s)\n", info->proc_data.pid, injector->file);
         injector->child_pid = info->proc_data.pid;
+
+        /*
+         * fork() gave the child the signal mask of the borrowed thread, and execve() would keep it, as well as the
+         * signals the target ignores: a thread of a dispatch queue blocks most signals, so the program would never
+         * get SIGINT, SIGTERM, SIGALRM or a SIGABRT sent with kill(). The program is started as launchd would
+         * start it: every signal with its default action (KILL and STOP cannot be changed), then none blocked.
+         * A failure here is not one of the injection: the child comes back to this breakpoint either way.
+         */
+        while ( ++injector->child_signal < MACOS_NSIG )
+        {
+            if ( injector->child_signal != MACOS_SIGKILL && injector->child_signal != MACOS_SIGSTOP )
+                return issue_syscall(injector, info, MACOS_SYS_SIGACTION, injector->child_signal, injector->zeroes_addr, 0);
+        }
+        if ( injector->child_signal == MACOS_NSIG )
+            return issue_syscall(injector, info, MACOS_SYS_SIGPROCMASK, MACOS_SIG_SETMASK, injector->zeroes_addr, 0);
+
+        PRINT_DEBUG("[INJECTOR] PID %d: execve(%s)\n", info->proc_data.pid, injector->file);
         injector->exec_issued = true;
         return issue_syscall(injector, info, MACOS_SYS_EXECVE, injector->path_addr, injector->argv_addr, injector->envp_addr);
     }
