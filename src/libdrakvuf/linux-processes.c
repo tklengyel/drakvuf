@@ -824,7 +824,7 @@ static bool linux_get_process_environ_buffer(drakvuf_t drakvuf, addr_t process_b
     }
 
     size_t buffer_size = env_end - env_start;
-    void* _buffer = g_new0(char, buffer_size);
+    void* _buffer = g_new0(char, buffer_size + 1);
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -856,7 +856,7 @@ bool linux_get_current_process_environ(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     *environ = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     for (size_t offset = 0;
         offset < buffer_size;
-        offset += strlen((char*)((uint64_t)buffer + offset)) + 1)
+        offset += strnlen((char*)((uint64_t)buffer + offset), buffer_size - offset) + 1)
     {
         gchar* var_str = (char*)((uint64_t)buffer + offset);
         gchar** var_kv = g_strsplit(var_str, "=", 2);
