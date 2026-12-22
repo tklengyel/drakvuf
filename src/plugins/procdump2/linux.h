@@ -112,6 +112,7 @@
 #include "private2.h"
 
 #include <filesystem>
+#include <unordered_set>
 
 using namespace procdump2_ns;
 
@@ -142,10 +143,11 @@ private:
     uint32_t begin_stop_at{0};
 
     void read_vma_info(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t leaf_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list);
-    void read_range_node_impl(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, int count, uint64_t offset);
-    void read_range_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list);
+    void read_maple_slot(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t slot, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth);
+    void read_range_node_impl(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, int count, uint64_t offset, std::unordered_set<addr_t>& visited, int depth);
+    void read_range_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth);
     void read_range_leafes(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list);
-    void read_arange_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list);
+    void read_arange_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth);
     std::vector<vm_area_info> get_vmas_from_maple_tree(drakvuf_t drakvuf, vmi_instance_t vmi, proc_data_t const& process_data);
     std::vector<vm_area_info> get_vmas_from_list(drakvuf_t drakvuf, vmi_instance_t vmi, proc_data_t const& process_data);
 
