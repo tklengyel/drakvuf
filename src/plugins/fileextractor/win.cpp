@@ -924,7 +924,7 @@ win_fileextractor::error win_fileextractor::dispatch_allocate_pool(
 {
     if (info->regs->rax)
     {
-        this->pools[info->regs->rax] = true;
+        this->pools[info->regs->rax] = false;
 
         task.pool = info->regs->rax;
         // TODO Check why I have done in old version?
