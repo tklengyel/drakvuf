@@ -171,6 +171,21 @@ bool json_lookup_array(
     return (errors == 0);
 }
 
+static symbols_t* alloc_symbols(size_t count)
+{
+    symbols_t* ret = (symbols_t*)g_try_malloc0(sizeof(symbols_t));
+    if (!ret)
+        return NULL;
+    ret->count = count;
+    ret->symbols = (symbol_t*)g_try_malloc0(sizeof(symbol_t) * count);
+    if (count && !ret->symbols)
+    {
+        g_free(ret);
+        return NULL;
+    }
+    return ret;
+}
+
 symbols_t* json_get_symbols(json_object* json)
 {
     bool ist = true;
@@ -181,10 +196,6 @@ symbols_t* json_get_symbols(json_object* json)
         return NULL;
     }
 
-    symbols_t* ret = (symbols_t*)g_try_malloc0(sizeof(symbols_t));
-    if ( !ret )
-        return NULL;
-
     json_object* symbols = NULL;
     if (!json_object_object_get_ex(json, "symbols", &symbols))
     {
@@ -192,15 +203,13 @@ symbols_t* json_get_symbols(json_object* json)
         if (!json_object_object_get_ex(json, "$FUNCTIONS", &symbols))
         {
             if (!json_object_object_get_ex(json, "$CONSTANTS", &symbols))
-            {
-                g_free(ret);
                 return NULL;
-            }
         }
     }
 
-    ret->count = json_object_object_length(symbols);
-    ret->symbols = (symbol_t*)g_try_malloc0(sizeof(symbol_t) * ret->count);
+    symbols_t* ret = alloc_symbols(json_object_object_length(symbols));
+    if (!ret)
+        return NULL;
 
     PRINT_DEBUG("JSON defines %lu symbols\n", ret->count);
 
