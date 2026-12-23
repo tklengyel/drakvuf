@@ -1865,6 +1865,12 @@ static void fill_subsection_fields(drakvuf_t drakvuf, addr_t node_addr, mmvad_in
 
 static bool read_mmvad_details(drakvuf_t drakvuf, addr_t node_addr, uint64_t mmvad_core, int pool_tag_delta, mmvad_info_t* mmvad)
 {
+    mmvad->file_name_ptr = 0;
+    mmvad->total_number_of_ptes = 0;
+    mmvad->prototype_pte = 0;
+    mmvad->flags = 0;
+    mmvad->flags1 = 0;
+
     bool is_win7 = vmi_get_winver( drakvuf->vmi ) <= VMI_OS_WINDOWS_7;
 
     ACCESS_CONTEXT(ctx,
