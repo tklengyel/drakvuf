@@ -362,6 +362,19 @@ static bool check_process_is_wmiprvse(drakvuf_trap_info_t* info)
     return (attached_process.find(wmiprvse_proc) != std::string::npos);
 }
 
+static void store_wmi_return_hook(hidevm* self, drakvuf_trap_info_t* info,
+    std::unique_ptr<libhook::ReturnHook> hook, const std::pair<uint64_t, addr_t>* prev_id = nullptr)
+{
+    if (!hook)
+        return;
+    if (prev_id)
+        self->prev_hook_ID = *prev_id;
+    // ret_hooks must be keyed by the return hook's own target_rsp, since
+    // that is the value ReturnNtDeviceIoControlFile_cb derives its hook_ID from
+    auto ret_params = libhook::GetTrapParams(hook->trap_);
+    self->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
+}
+
 event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t* info)
 {
     auto vmi = vmi_lock_guard(drakvuf);
@@ -447,13 +460,8 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     this->addr_WmiKmRequestOpenBlock_Handle = InputBuffer + WmiKmRequestOpenBlock_Handle;
                     // After validating GUID value we set 1st stage hook
                     this->stage = STAGE_WMI_OPEN_BLOCK;
-                    auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
                     // Save original PID and TID to validate that next steps are in the same chain
-                    this->prev_hook_ID = hook_ID;
-                    // ret_hooks must be keyed by the return hook's own target_rsp, since
-                    // that is the value ReturnNtDeviceIoControlFile_cb derives its hook_ID from
-                    auto ret_params = libhook::GetTrapParams(hook->trap_);
-                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
+                    store_wmi_return_hook(this, info, this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb), &hook_ID);
                 }
                 vmi_free_unicode_str(guid_object_name);
                 free(guid_object_name_utf8.contents);
@@ -505,9 +513,7 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     this->addr_InputBuffer_Status = InputBuffer + WmiKmRequestQueryGuidInfo_Status;
                     this->addr_IoStatusBlock_Information = IoStatusBlock + this->iostatusblock_information;
 
-                    auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
-                    auto ret_params = libhook::GetTrapParams(hook->trap_);
-                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
+                    store_wmi_return_hook(this, info, this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb));
                 }
             }
         }
@@ -557,9 +563,7 @@ event_response_t hidevm::NtDeviceIoControlFile_cb(drakvuf_t, drakvuf_trap_info_t
                     // If this is a first call with IOCTL_WMI_QUERY_ALL_DATA we set the first stage
                     if (!this->query_stage)
                         this->query_stage = 1;
-                    auto hook = this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb);
-                    auto ret_params = libhook::GetTrapParams(hook->trap_);
-                    this->ret_hooks[make_hook_id(info, ret_params->target_rsp)] = std::move(hook);
+                    store_wmi_return_hook(this, info, this->createReturnHook(info, &hidevm::ReturnNtDeviceIoControlFile_cb));
                 }
             }
         }
