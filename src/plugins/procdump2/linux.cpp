@@ -740,6 +740,7 @@ void linux_procdump::dump_process(drakvuf_t drakvuf, std::shared_ptr<linux_procd
         print_dump_failure(task->process_base, "Failed to read process memory");
         //task->writer->finish();
         g_free(const_cast<char*>(task->process_data.name));
+        task->process_data.name = nullptr;
         return;
     }
 
