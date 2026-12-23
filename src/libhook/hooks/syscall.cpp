@@ -117,6 +117,8 @@ SyscallHook::~SyscallHook()
             PRINT_DEBUG("[LIBHOOK] drakvuf called deleted hook, replaced by nullstub\n");
             return VMI_EVENT_RESPONSE_NONE;
         };
+        if (this->trap_->name == this->display_name_.data())
+            this->trap_->name = nullptr;
         drakvuf_remove_trap(this->drakvuf_, this->trap_, [](drakvuf_trap_t* trap)
         {
             trap->data = nullptr;
