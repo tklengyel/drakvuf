@@ -187,7 +187,11 @@ event_response_t handle_shellcode(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             free_bp_trap(drakvuf, injector, info->trap);
 
             if (!setup_mmap_trap(drakvuf, injector, info))
-                return cleanup(drakvuf, info, false);
+            {
+                fprintf(stderr, "Doing premature cleanup\n");
+                copy_gprs(info->regs, &injector->saved_regs);
+                return override_step(base_injector, STEP5, VMI_EVENT_RESPONSE_SET_REGISTERS);
+            }
 
             info->regs->rip = injector->virtual_memory_addr;
 
