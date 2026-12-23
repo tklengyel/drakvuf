@@ -592,7 +592,7 @@ static void read_aces(uint8_t* aces, size_t aces_size, size_t ace_count,
         string mask;
         string sid;
 
-        parse_ace(ace_ptr, header, bytes_remaining, format, type, mask, sid);
+        parse_ace(ace_ptr, header, ace_size, format, type, mask, sid);
 
         // manual work done, may arise issues
         switch (format)
