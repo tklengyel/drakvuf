@@ -234,7 +234,6 @@ static event_response_t verify_file_handle(drakvuf_t drakvuf, injector_t injecto
     if (!setup_read_file_stack(injector, info->regs))
     {
         PRINT_DEBUG("Failed to setup stack for passing inputs!\n");
-        fclose(injector->host_file);
         return cleanup(drakvuf, info);
     }
 
@@ -285,6 +284,7 @@ static event_response_t close_file_handle(drakvuf_t drakvuf, injector_t injector
 {
     PRINT_DEBUG("Close handle RAX: 0x%lx\n", info->regs->rax);
     fclose(injector->host_file);
+    injector->host_file = NULL;
 
     if (is_fun_error(drakvuf, info, "Could not close File handle"))
         return cleanup(drakvuf, info);
@@ -304,6 +304,12 @@ static event_response_t cleanup(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     injector_t injector = info->trap->data;
 
     PRINT_DEBUG("Exiting prematurely\n");
+
+    if (injector->host_file)
+    {
+        fclose(injector->host_file);
+        injector->host_file = NULL;
+    }
 
     drakvuf_remove_trap(drakvuf, info->trap, NULL);
     drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
