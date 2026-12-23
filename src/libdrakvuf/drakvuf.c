@@ -380,6 +380,39 @@ static bool inject_trap_targets_system(drakvuf_t drakvuf, drakvuf_trap_t* trap)
     return false;
 }
 
+static bool resolve_breakpoint_pid(drakvuf_t drakvuf, const drakvuf_trap_t* trap, vmi_pid_t* out_pid)
+{
+    if (trap->breakpoint.lookup_type == LOOKUP_PID)
+    {
+        *out_pid = trap->breakpoint.pid;
+        return true;
+    }
+    addr_t process_base = 0;
+    if (!drakvuf_find_process(drakvuf, -1, trap->breakpoint.proc, &process_base))
+        return false;
+    return drakvuf_get_process_pid(drakvuf, process_base, out_pid);
+}
+
+static bool inject_trap_breakpoint_va(drakvuf_t drakvuf, drakvuf_trap_t* trap)
+{
+    vmi_pid_t pid = -1;
+    if (!resolve_breakpoint_pid(drakvuf, trap, &pid))
+        return false;
+    addr_t dtb;
+    addr_t trap_pa;
+    if (VMI_FAILURE == vmi_pid_to_dtb(drakvuf->vmi, pid, &dtb))
+    {
+        PRINT_DEBUG("No DTB found for pid %i\n", pid);
+        return false;
+    }
+    if (VMI_FAILURE == vmi_pagetable_lookup(drakvuf->vmi, dtb, trap->breakpoint.addr, &trap_pa))
+    {
+        PRINT_DEBUG("Failed to find PA for breakpoint VA addr 0x%lx in DTB 0x%lx\n", trap->breakpoint.addr, dtb);
+        return false;
+    }
+    return inject_trap_pa(drakvuf, trap, trap_pa);
+}
+
 static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
 {
     if (trap->breakpoint.lookup_type == LOOKUP_NONE)
@@ -460,23 +493,7 @@ static bool inject_trap_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap)
         }
 
         if (trap->breakpoint.addr_type == ADDR_VA)
-        {
-            addr_t dtb;
-            addr_t trap_pa;
-            if ( VMI_FAILURE == vmi_pid_to_dtb(drakvuf->vmi, trap->breakpoint.pid, &dtb) )
-            {
-                PRINT_DEBUG("No DTB found for pid %i\n", trap->breakpoint.pid);
-                return 0;
-            }
-
-            if ( VMI_FAILURE == vmi_pagetable_lookup(drakvuf->vmi, dtb, trap->breakpoint.addr, &trap_pa) )
-            {
-                PRINT_DEBUG("Failed to find PA for breakpoint VA addr 0x%lx in DTB 0x%lx\n", trap->breakpoint.addr, dtb);
-                return 0;
-            }
-
-            return inject_trap_pa(drakvuf, trap, trap_pa);
-        }
+            return inject_trap_breakpoint_va(drakvuf, trap);
 
         if (trap->breakpoint.addr_type == ADDR_PA)
         {
