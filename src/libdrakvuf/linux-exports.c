@@ -127,6 +127,180 @@
 #define VM_SHARED	        0x00000008
 #define R_X86_64_GLOB_DAT	0x00000006
 
+#define MAX_VMA_ENTRIES       65536
+#define MAX_DYNAMIC_ENTRIES   4096
+#define MAX_DYNSYM_ENTRIES    65536
+#define MIN_ELF64_SYMENT_SIZE 0x18
+
+static bool vma_should_continue(GHashTable* visited, addr_t vm_next, size_t* steps)
+{
+    if (!vm_next || ++(*steps) >= MAX_VMA_ENTRIES)
+        return false;
+    return g_hash_table_add(visited, GSIZE_TO_POINTER(vm_next));
+}
+
+static char* read_vma_libname(drakvuf_t drakvuf, vmi_instance_t vmi, access_context_t* ctx, addr_t mmap)
+{
+    addr_t file_address;
+    ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_FILE];
+    if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &file_address))
+        return NULL;
+
+    addr_t path_dentry;
+    ctx->addr = file_address + drakvuf->offsets[FILE_F_PATH] + drakvuf->offsets[PATH_DENTRY];
+    if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &path_dentry))
+        return NULL;
+
+    addr_t libname_addr;
+    ctx->addr = path_dentry + drakvuf->offsets[DENTRY_D_NAME] + drakvuf->offsets[QSTR_NAME];
+    if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &libname_addr))
+        return NULL;
+
+    ctx->addr = libname_addr;
+    return vmi_read_str(vmi, ctx);
+}
+
+static addr_t find_lib_text_segment(drakvuf_t drakvuf, vmi_instance_t vmi, access_context_t* ctx, addr_t mmap, const char* lib)
+{
+    if (!mmap)
+        return 0;
+
+    g_autoptr(GHashTable) visited = g_hash_table_new(g_direct_hash, g_direct_equal);
+    g_hash_table_add(visited, GSIZE_TO_POINTER(mmap));
+    size_t steps = 0;
+    addr_t vm_next = 0;
+    addr_t text_segment_address = 0;
+
+    do
+    {
+        addr_t vm_start, vm_end;
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_START];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_start))
+            return -1;
+
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_END];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_end))
+            return -1;
+
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_NEXT];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_next))
+            return -1;
+
+        g_autofree char* libname = read_vma_libname(drakvuf, vmi, ctx, mmap);
+        if (libname && strncmp(libname, lib, strlen(lib)) == 0)
+        {
+            ctx->addr = vm_start;
+            uint32_t elf_header;
+            if (VMI_SUCCESS == vmi_read_32(vmi, ctx, &elf_header) && elf_header == ELF_HEADER)
+                text_segment_address = vm_start;
+        }
+
+        mmap = vm_next;
+    } while (vma_should_continue(visited, vm_next, &steps));
+
+    return text_segment_address;
+}
+
+static bool parse_dynamic_table(vmi_instance_t vmi, access_context_t* ctx,
+    addr_t* dynstr_offset, addr_t* dynsym_offset,
+    addr_t* dynstr_size, addr_t* dynsym_entry_size)
+{
+    addr_t word = 0, ptr = 0;
+    for (size_t i = 0; i < MAX_DYNAMIC_ENTRIES; i++)
+    {
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &word))
+            return false;
+        ctx->addr += 0x8;
+
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &ptr))
+            return false;
+        ctx->addr += 0x8;
+
+        if (word == 0x5) // .strtab section offset
+            *dynstr_offset = ptr;
+        if (word == 0x6) // .symtab section offset
+            *dynsym_offset = ptr;
+        if (word == 0xa) // size of .strtab section
+            *dynstr_size = ptr;
+        if (word == 0xb) // size of an entry in .symtab section
+        {
+            if (ptr < MIN_ELF64_SYMENT_SIZE)
+                return false;
+            *dynsym_entry_size = ptr;
+        }
+
+        if (word == 0x0 || ptr == 0x0)
+            return true;
+    }
+
+    return false;
+}
+
+static addr_t find_dynsym_symbol(drakvuf_t drakvuf, vmi_instance_t vmi, access_context_t* ctx,
+    addr_t text_segment_address, addr_t dynsym_offset, addr_t dynsym_entry_size, uint32_t symbol_offset)
+{
+    if (dynsym_entry_size < MIN_ELF64_SYMENT_SIZE)
+        return -1;
+
+    addr_t offset = dynsym_offset;
+    for (size_t i = 0; i < MAX_DYNSYM_ENTRIES; i++)
+    {
+        uint32_t key;
+        ctx->addr = offset + drakvuf->offsets[ELF64SYM_NAME];
+        if (VMI_FAILURE == vmi_read_32(vmi, ctx, &key))
+            return -1;
+
+        addr_t value = 0;
+        ctx->addr = offset + drakvuf->offsets[ELF64SYM_VALUE];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &value))
+            return -1;
+
+        if (key == symbol_offset)
+            return text_segment_address + value;
+
+        if (offset > UINT64_MAX - dynsym_entry_size)
+            return -1;
+        offset += dynsym_entry_size;
+    }
+
+    return -1;
+}
+
+static addr_t find_lib_vma_start(drakvuf_t drakvuf, vmi_instance_t vmi, access_context_t* ctx, addr_t mmap, const char* lib)
+{
+    if (!mmap)
+        return -1;
+
+    g_autoptr(GHashTable) visited = g_hash_table_new(g_direct_hash, g_direct_equal);
+    g_hash_table_add(visited, GSIZE_TO_POINTER(mmap));
+    size_t steps = 0;
+    addr_t vm_next = 0;
+
+    do
+    {
+        addr_t vm_start, vm_end;
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_START];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_start))
+            return -1;
+
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_END];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_end))
+            return -1;
+
+        ctx->addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_NEXT];
+        if (VMI_FAILURE == vmi_read_addr(vmi, ctx, &vm_next))
+            return -1;
+
+        g_autofree char* libname = read_vma_libname(drakvuf, vmi, ctx, mmap);
+        if (libname && strncmp(libname, lib, strlen(lib)) == 0)
+            return vm_start;
+
+        mmap = vm_next;
+    } while (vma_should_continue(visited, vm_next, &steps));
+
+    return -1;
+}
+
 addr_t linux_eprocess_sym2va(drakvuf_t drakvuf, addr_t eprocess_base, const char* lib, const char* sym)
 {
     vmi_instance_t vmi = drakvuf->vmi;
@@ -153,73 +327,8 @@ addr_t linux_eprocess_sym2va(drakvuf_t drakvuf, addr_t eprocess_base, const char
     if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &mmap))
         return -1;
 
-    addr_t vm_next, nullp = 0;
-
-    addr_t text_segment_address = 0;
-    do
-    {
-        addr_t vm_start;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_START];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_start))
-            return -1;
-
-        addr_t vm_end;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_END];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_end))
-            return -1;
-
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_NEXT];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_next))
-            return -1;
-
-        addr_t file_address;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_FILE];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &file_address))
-            goto next;
-
-        addr_t path_dentry;
-        ctx.addr = file_address + drakvuf->offsets[FILE_F_PATH] + drakvuf->offsets[PATH_DENTRY];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &path_dentry))
-            goto next;
-
-        addr_t pgoffset;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_PGOFF];
-        if (VMI_FAILURE == vmi_read_64(vmi, &ctx, &pgoffset))
-            goto next;
-        pgoffset = pgoffset << PAGE_SHIFT;
-
-        addr_t vm_flags;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_FLAGS];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_flags))
-            goto next;
-
-        addr_t libname_addr;
-        ctx.addr = path_dentry + drakvuf->offsets[DENTRY_D_NAME] + drakvuf->offsets[QSTR_NAME];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &libname_addr))
-            goto next;
-
-        ctx.addr = libname_addr;
-        char* libname = vmi_read_str(vmi, &ctx);
-        PRINT_DEBUG("LIB NAME is: %s \n", libname);
-
-        if (libname && strncmp(libname, lib, strlen(lib)) == 0 )
-        {
-            ctx.addr = vm_start;
-            uint32_t elf_header;
-
-            if (VMI_SUCCESS == vmi_read_32(vmi, &ctx, &elf_header))
-                if (elf_header == ELF_HEADER)
-                    text_segment_address = vm_start;
-        }
-
-        g_free(libname);
-
-next:
-        mmap = vm_next;
-
-    } while (vm_next != nullp);
-
-    if (text_segment_address == 0)
+    addr_t text_segment_address = find_lib_text_segment(drakvuf, vmi, &ctx, mmap, lib);
+    if (text_segment_address == 0 || text_segment_address == (addr_t)-1)
         return -1;
 
     // Parsing ELF header
@@ -271,36 +380,8 @@ next:
 
     ctx.addr = text_segment_address + dynamic_section_offset;
 
-    addr_t word, ptr;
-    do
-    {
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &word))
-            return -1;
-        ctx.addr += 0x8;
-
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &ptr))
-            return -1;
-        ctx.addr += 0x8;
-
-        if (word == 0x5) // .strtab section offset
-            dynstr_offset = ptr;
-        if (word == 0x6) // .symtab section offset
-            dynsym_offset = ptr;
-
-        // Offsets for Relocation table section for (TODO Section)
-        // Symbols offset of relocated symbols are not yet found.
-        // if (word == 0x7) // address of .rela.dyn section
-        //     rela_section_offset = ptr;
-        // if (word == 0x8) // total size of .rela.dyn section
-        //     rela_section_size = ptr;
-        // if (word == 0x9) // size of an entry in .rela.dyn section
-        //     rela_section_entry = ptr;
-
-        if (word == 0xa) // size of .strtab section
-            dynstr_size = ptr;
-        if (word == 0xb) // size of an entry in .symtab section
-            dynsym_entry_size = ptr;
-    } while (word != 0x0 && ptr != 0x0);
+    if (!parse_dynamic_table(vmi, &ctx, &dynstr_offset, &dynsym_offset, &dynstr_size, &dynsym_entry_size))
+        return -1;
 
     // TODO
     // Reading Relocatable files
@@ -363,24 +444,7 @@ next:
 
     // Mapping symbol name to address in dynsym table
 
-    offset = dynsym_offset;
-    while (true)
-    {
-        uint32_t key;
-        ctx.addr =  offset + drakvuf->offsets[ELF64SYM_NAME];
-        if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &key))
-            return -1;
-
-        addr_t value = 0;
-        ctx.addr =  offset + drakvuf->offsets[ELF64SYM_VALUE];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &value))
-            return -1;
-
-        if (key == symbol_offset)
-            return text_segment_address + value;
-
-        offset += dynsym_entry_size;
-    }
+    return find_dynsym_symbol(drakvuf, vmi, &ctx, text_segment_address, dynsym_offset, dynsym_entry_size, symbol_offset);
 }
 
 addr_t get_lib_address(drakvuf_t drakvuf, addr_t eprocess_base, const char* lib)
@@ -406,53 +470,5 @@ addr_t get_lib_address(drakvuf_t drakvuf, addr_t eprocess_base, const char* lib)
     if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &mmap))
         return -1;
 
-    addr_t vm_next, nullp = 0;
-    do
-    {
-        addr_t vm_start;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_START];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_start))
-            return -1;
-
-        addr_t vm_end;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_END];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_end))
-            return -1;
-
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_NEXT];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &vm_next))
-            return -1;
-
-        addr_t file_address;
-        ctx.addr = mmap + drakvuf->offsets[VM_AREA_STRUCT_FILE];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &file_address))
-            goto next;
-
-        addr_t path_dentry;
-        ctx.addr = file_address + drakvuf->offsets[FILE_F_PATH] + drakvuf->offsets[PATH_DENTRY];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &path_dentry))
-            goto next;
-
-        addr_t libname_addr;
-        ctx.addr = path_dentry + drakvuf->offsets[DENTRY_D_NAME] + drakvuf->offsets[QSTR_NAME];
-        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &libname_addr))
-            goto next;
-
-        ctx.addr = libname_addr;
-        char* libname = vmi_read_str(vmi, &ctx);
-        PRINT_DEBUG("LIB NAME is: %s\n", libname);
-        if (libname)
-        {
-            int strncmp_ret = strncmp(libname, lib, strlen(lib));
-            g_free(libname);
-            if (strncmp_ret == 0)
-                return vm_start;
-        }
-
-next:
-        mmap = vm_next;
-
-    } while (vm_next != nullp);
-
-    return -1;
+    return find_lib_vma_start(drakvuf, vmi, &ctx, mmap, lib);
 }
