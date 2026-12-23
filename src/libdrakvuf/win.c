@@ -163,9 +163,10 @@ static gboolean module_list_entry_is_fresh(GHashTable* visited, addr_t addr)
     key->addr = addr;
     if (!g_hash_table_add(visited, key))
     {
-        /* Already walked this entry: the list forms a cycle */
+        /* Already walked this entry: the list forms a cycle.
+         * g_hash_table_add() takes ownership of key and calls key_destroy_func
+         * (g_free) on duplicate keys, so do not free key here. */
         PRINT_DEBUG("Module list forms a cycle at 0x%" PRIx64 ", aborting enumeration\n", addr);
-        g_free(key);
         return FALSE;
     }
     return TRUE;
