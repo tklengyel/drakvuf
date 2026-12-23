@@ -200,6 +200,27 @@ static std::set<std::string> enumerate_drivers(dkommon* plugin, drakvuf_t drakvu
     return drivers_list;
 }
 
+static addr_t resolve_services_module_base(drakvuf_t drakvuf, addr_t process, vmi_pid_t pid)
+{
+    addr_t module_list{ 0 };
+    if (!drakvuf_get_module_list(drakvuf, process, &module_list))
+    {
+        PRINT_DEBUG("[DKOMMON] Failed to read services.exe module list\n");
+        return 0;
+    }
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_PID,
+        .pid = pid
+    );
+    addr_t base{ 0 };
+    if (!drakvuf_get_module_base_addr_ctx(drakvuf, module_list, &ctx, "services.exe", &base))
+    {
+        PRINT_DEBUG("[DKOMMON] Failed to get services.exe module base address\n");
+        return 0;
+    }
+    return base;
+}
+
 static void process_visitor(drakvuf_t drakvuf, addr_t process, void* pass_ctx)
 {
     auto plugin = static_cast<dkommon*>(pass_ctx);
@@ -217,17 +238,7 @@ static void process_visitor(drakvuf_t drakvuf, addr_t process, void* pass_ctx)
         {
             plugin->srv_pid = pid;
             // Get services.exe module base address.
-            addr_t module_list{ 0 };
-            if (drakvuf_get_module_list(drakvuf, process, &module_list))
-            {
-                ACCESS_CONTEXT(ctx,
-                    .translate_mechanism = VMI_TM_PROCESS_PID,
-                    .pid = pid
-                );
-                drakvuf_get_module_base_addr_ctx(drakvuf, module_list, &ctx, "services.exe", &plugin->srv_module_base);
-            }
-            else
-                PRINT_DEBUG("[DKOMMON] Failed to read services.exe module list\n");
+            plugin->srv_module_base = resolve_services_module_base(drakvuf, process, pid);
             PRINT_DEBUG("[DKOMMON] Found services.exe: 0x%lx\n", plugin->srv_module_base);
         }
         g_free(name);
