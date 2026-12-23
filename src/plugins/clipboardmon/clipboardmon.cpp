@@ -257,7 +257,11 @@ bool clipboardmon::stop_impl()
 {
     for (size_t i = 0; i < sizeof(traps) / sizeof(traps[0]); ++i)
     {
-        drakvuf_remove_trap(drakvuf, &traps[i], nullptr);
+        if (traps[i].cb)
+        {
+            drakvuf_remove_trap(drakvuf, &traps[i], nullptr);
+            traps[i].cb = nullptr;
+        }
     }
     return true;
 }

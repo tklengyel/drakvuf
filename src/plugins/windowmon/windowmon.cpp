@@ -277,6 +277,10 @@ windowmon::~windowmon()
 
 bool windowmon::stop_impl()
 {
-    drakvuf_remove_trap(drakvuf, &traps[0], nullptr);
+    if (traps[0].cb)
+    {
+        drakvuf_remove_trap(drakvuf, &traps[0], nullptr);
+        traps[0].cb = nullptr;
+    }
     return true;
 }
