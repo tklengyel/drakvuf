@@ -551,9 +551,9 @@ static bool linux_get_ns_of_pid(drakvuf_t drakvuf, addr_t struct_pid, addr_t* ns
     if (VMI_FAILURE == vmi_read_32(drakvuf->vmi, &ctx, &level))
         return false;
 
-    // In the version before 4.15, the "struct upid" has a different size, but this version is not supported
-    // https://elixir.bootlin.com/linux/v6.5.7/source/include/linux/pid.h#L54
-    const uint32_t size_of_upid = 8;
+    size_t size_of_upid = 0;
+    if (!drakvuf_get_kernel_struct_size(drakvuf, "upid", &size_of_upid))
+        return false;
 
     ctx.addr = struct_pid + drakvuf->offsets[PID_NUMBERS] + level * size_of_upid + drakvuf->offsets[UPID_NS];
     return ( VMI_SUCCESS == vmi_read_addr(drakvuf->vmi, &ctx, ns) );
