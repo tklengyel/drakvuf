@@ -1197,6 +1197,11 @@ static event_response_t int3_cb(vmi_instance_t vmi, vmi_event_t* event)
     return ret;
 }
 
+static bool intercept_name_matches(const char* pattern, const char* name)
+{
+    return pattern && name && !strcmp(pattern, name);
+}
+
 static event_response_t _cr3_cb(drakvuf_t drakvuf, vmi_event_t* event)
 {
     event_response_t rsp = 0;
@@ -1249,7 +1254,7 @@ static event_response_t _cr3_cb(drakvuf_t drakvuf, vmi_event_t* event)
             switch (process_obj->strict)
             {
                 case MATCH_NAME:
-                    if (!strcmp(process_obj->name, process_name))
+                    if (intercept_name_matches(process_obj->name, process_name))
                         switch_to_idx = true;
                     break;
                 case MATCH_PID:
@@ -1257,7 +1262,7 @@ static event_response_t _cr3_cb(drakvuf_t drakvuf, vmi_event_t* event)
                         switch_to_idx = true;
                     break;
                 case MATCH_PID_NAME:
-                    if (!strcmp(process_obj->name, process_name) && (process_obj->pid == trap_info.proc_data.pid))
+                    if (intercept_name_matches(process_obj->name, process_name) && (process_obj->pid == trap_info.proc_data.pid))
                         switch_to_idx = true;
                     break;
             }
