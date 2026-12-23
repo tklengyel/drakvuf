@@ -627,6 +627,9 @@ static event_response_t post_mem_idrx_cb(vmi_instance_t vmi, vmi_event_t* event)
 
     event->slat_id = drakvuf->altp2m_idrx;
 
+    drakvuf->step_event[event->vcpu_id]->callback = vmi_reset_trap;
+    drakvuf->step_event[event->vcpu_id]->data = drakvuf;
+
     return VMI_EVENT_RESPONSE_TOGGLE_SINGLESTEP | // Turn off singlestep
         VMI_EVENT_RESPONSE_SLAT_ID;
 }
