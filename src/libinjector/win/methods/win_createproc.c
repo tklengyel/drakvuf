@@ -132,6 +132,7 @@ static void finish_after_detection(drakvuf_t drakvuf, injector_t injector)
         return;
 
     drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+    injector->bp_registered = false;
     drakvuf_interrupt(drakvuf, SIGINT);
 }
 
@@ -396,6 +397,7 @@ static event_response_t wait_for_injected_process_cb(drakvuf_t drakvuf, drakvuf_
         {
             injector->rc = INJECTOR_FAILED;
             drakvuf_remove_trap(drakvuf, &injector->bp, NULL);
+            injector->bp_registered = false;
             drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
         }
     }
