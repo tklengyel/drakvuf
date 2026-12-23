@@ -276,6 +276,26 @@ static bool get_path_endpoints(drakvuf_t drakvuf, addr_t path, addr_t root, addr
 // Prepends the name of one dentry onto b and advances *dentry to its parent.
 // Returns false when the walk has to stop: reading a field failed, or the
 // dentry chain closed on itself, i.e. corrupted guest memory formed a cycle.
+static bool append_dentry_component(GString* b, gchar* component)
+{
+    if (!component)
+    {
+        PRINT_DEBUG("Can't read path->dentry->qstr->name string\n");
+        return false;
+    }
+    size_t comp_len = strlen(component) + 1;
+    if (comp_len > (size_t)PATH_MAX || b->len > (gsize)PATH_MAX - comp_len)
+    {
+        PRINT_DEBUG("Aborted dentry walk: component would exceed maximum path length\n");
+        g_free(component);
+        return false;
+    }
+    g_string_prepend(b, component);
+    g_string_prepend(b, "/");
+    g_free(component);
+    return true;
+}
+
 static bool prepend_dentry_component(drakvuf_t drakvuf, addr_t vfsmnt, addr_t* dentry, GString* b)
 {
     ACCESS_CONTEXT(ctx,
@@ -312,16 +332,9 @@ static bool prepend_dentry_component(drakvuf_t drakvuf, addr_t vfsmnt, addr_t* d
 
     ctx.addr = qname_addr;
     gchar* res = vmi_read_str(drakvuf->vmi, &ctx);
-    if (!res)
-    {
-        PRINT_DEBUG("Can't read path->dentry->qstr->name string\n");
+
+    if (!append_dentry_component(b, res))
         return false;
-    }
-
-    g_string_prepend(b, res);
-    g_string_prepend(b, "/");
-
-    g_free(res);
 
     *dentry = dentry_parent;
     return true;
