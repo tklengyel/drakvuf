@@ -528,12 +528,39 @@ void linux_procdump::read_range_leafes(drakvuf_t drakvuf, vmi_instance_t vmi, ad
     }
 }
 
-void linux_procdump::read_range_node_impl(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, int count, uint64_t offset)
+static constexpr int MAX_MAPLE_TREE_DEPTH = 16;
+
+void linux_procdump::read_maple_slot(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t slot, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth)
 {
+    switch (node_type(slot))
+    {
+        case MAPLE_ARANGE_64:
+            read_arange_node(drakvuf, vmi, slot, process_data, vma_list, visited, depth + 1);
+            break;
+        case MAPLE_RANGE_64:
+            read_range_node(drakvuf, vmi, slot, process_data, vma_list, visited, depth + 1);
+            break;
+        case MAPLE_LEAF_64:
+            read_range_leafes(drakvuf, vmi, slot, process_data, vma_list);
+            break;
+        default:
+            PRINT_DEBUG("[PROCDUMP] Unsupported node type\n");
+            break;
+    }
+}
+
+void linux_procdump::read_range_node_impl(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, int count, uint64_t offset, std::unordered_set<addr_t>& visited, int depth)
+{
+    addr_t masked_addr = node_addr & ~MAPLE_NODE_MASK;
+    if (depth >= MAX_MAPLE_TREE_DEPTH || !visited.insert(masked_addr).second)
+    {
+        return;
+    }
+
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_PID,
         .pid = process_data.pid,
-        .addr = (node_addr & ~MAPLE_NODE_MASK) + offset);
+        .addr = masked_addr + offset);
 
     addr_t slot = 0;
 
@@ -548,36 +575,22 @@ void linux_procdump::read_range_node_impl(drakvuf_t drakvuf, vmi_instance_t vmi,
         }
         if (slot)
         {
-            switch (node_type(slot))
-            {
-                case MAPLE_ARANGE_64:
-                    read_arange_node(drakvuf, vmi, slot, process_data, vma_list);
-                    break;
-                case MAPLE_RANGE_64:
-                    read_range_node(drakvuf, vmi, slot, process_data, vma_list);
-                    break;
-                case MAPLE_LEAF_64:
-                    read_range_leafes(drakvuf, vmi, slot, process_data, vma_list);
-                    break;
-                default:
-                    PRINT_DEBUG("[PROCDUMP] Unsupported node type\n");
-                    break;
-            }
+            read_maple_slot(drakvuf, vmi, slot, process_data, vma_list, visited, depth);
         }
         ctx.addr += 8;
     }
 }
 
 // Read range node and go deeper into the tree
-void linux_procdump::read_range_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list)
+void linux_procdump::read_range_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth)
 {
-    read_range_node_impl(drakvuf, vmi, node_addr, process_data, vma_list, MAPLE_RANGE64_SLOTS, this->tree_offsets[MAPLE_RANGE_SLOT]);
+    read_range_node_impl(drakvuf, vmi, node_addr, process_data, vma_list, MAPLE_RANGE64_SLOTS, this->tree_offsets[MAPLE_RANGE_SLOT], visited, depth);
 }
 
 // Read arange node and go deeper into the tree
-void linux_procdump::read_arange_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list)
+void linux_procdump::read_arange_node(drakvuf_t drakvuf, vmi_instance_t vmi, addr_t node_addr, proc_data_t const& process_data, std::vector<vm_area_info>& vma_list, std::unordered_set<addr_t>& visited, int depth)
 {
-    read_range_node_impl(drakvuf, vmi, node_addr, process_data, vma_list, MAPLE_ARANGE64_SLOTS, this->tree_offsets[MAPLE_ARANGE_SLOT]);
+    read_range_node_impl(drakvuf, vmi, node_addr, process_data, vma_list, MAPLE_ARANGE64_SLOTS, this->tree_offsets[MAPLE_ARANGE_SLOT], visited, depth);
 }
 
 /* Non-leaf nodes store the type of the node pointed to (enum maple_type in bits 3-6)
@@ -622,13 +635,14 @@ std::vector<vm_area_info> linux_procdump::get_vmas_from_maple_tree(drakvuf_t dra
     vma_list.reserve(map_count);
 
     // Start VMA search from maple tree root
+    std::unordered_set<addr_t> visited;
     switch (node_type(ma_root))
     {
         case MAPLE_ARANGE_64:
-            read_arange_node(drakvuf, vmi, ma_root, process_data, vma_list);
+            read_arange_node(drakvuf, vmi, ma_root, process_data, vma_list, visited, 0);
             break;
         case MAPLE_RANGE_64:
-            read_range_node(drakvuf, vmi, ma_root, process_data, vma_list);
+            read_range_node(drakvuf, vmi, ma_root, process_data, vma_list, visited, 0);
             break;
         case MAPLE_LEAF_64:
             read_range_leafes(drakvuf, vmi, ma_root, process_data, vma_list);
