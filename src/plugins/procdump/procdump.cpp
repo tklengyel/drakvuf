@@ -732,7 +732,7 @@ static bool dump_mmvad(drakvuf_t drakvuf, mmvad_info_t* mmvad,
 static std::wstring utf8_to_wstring(const unicode_string_t* us)
 {
     std::wstring wstr;
-    if (!us || !us->contents)
+    if (!us || !us->contents || !us->length || us->length > static_cast<size_t>(G_MAXLONG))
         return wstr;
 
     // contents holds UTF-8 encoded characters, convert them to wide characters
