@@ -337,6 +337,16 @@ static void resolve_win32k_profile(
 /* Shadows win32k!W32pServiceTable with write hooks so that patches to the
  * service table are detected; throws when any step fails, as the other
  * startup checks of the constructor do */
+static void validate_w32p_service_limit(uint32_t limit)
+{
+    constexpr uint32_t MAX_W32P_SERVICE_LIMIT = 0x10000;
+    if (!limit || limit > MAX_W32P_SERVICE_LIMIT)
+    {
+        PRINT_DEBUG("[SSDTMON] Invalid W32pServiceLimit: %u\n", limit);
+        throw -1;
+    }
+}
+
 void ssdtmon::shadow_win32k_service_table(
     drakvuf_t drakvuf,
     vmi_pid_t gui_pid,
@@ -359,6 +369,8 @@ void ssdtmon::shadow_win32k_service_table(
         PRINT_DEBUG("[SSDTMON] Failed to read W32pServiceLimit\n");
         throw -1;
     }
+
+    validate_w32p_service_limit(w32pservicelimit);
 
     size_t servicetable_len = sizeof(uint32_t) * w32pservicelimit;
     size_t n_pages = (servicetable_len + VMI_PS_4KB - 1) / VMI_PS_4KB;
