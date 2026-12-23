@@ -458,6 +458,8 @@ static bool dump_next_vads(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
         PRINT_DEBUG("[PROCDUMP] Failed to trap return location of injected "
             "function call @ 0x%lx!\n",
             ctx->bp2->breakpoint.addr);
+        g_slice_free(drakvuf_trap_t, ctx->bp2);
+        ctx->bp2 = nullptr;
     }
     return false;
 }
@@ -522,6 +524,7 @@ static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     // TODO Check if this would be erased
     ctx->plugin->terminating.at(ctx->pid) = 0;
     ctx->plugin->terminated_processes->insert_or_assign(ctx->pid, true);
+    bool trap_owns_ctx = (ctx->bp != nullptr) || (ctx->bp2 != nullptr);
     if (ctx->bp)
     {
         ctx->plugin->traps = g_slist_remove(ctx->plugin->traps, ctx->bp);
@@ -537,6 +540,8 @@ static event_response_t detach(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
 
     drakvuf_set_registers(drakvuf, info, &ctx->regs); // a refused change is reported by libdrakvuf
     drakvuf_chain_end(drakvuf, ctx);
+    if (!trap_owns_ctx)
+        delete ctx;
     return VMI_EVENT_RESPONSE_NONE;
 }
 
