@@ -151,6 +151,8 @@ bool xen_init_interface(xen_interface_t** xen)
 
     _xen->xlw.xtl_createlogger_stdiostream = dlsym(_xen->xlw.xtl_handle, "xtl_createlogger_stdiostream");
     _xen->xlw.xtl_logger_destroy = dlsym(_xen->xlw.xtl_handle, "xtl_logger_destroy");
+    if (!_xen->xlw.xtl_createlogger_stdiostream || !_xen->xlw.xtl_logger_destroy)
+        goto err;
 
     _xen->xl_logger = (xentoollog_logger*) _xen->xlw.xtl_createlogger_stdiostream(stderr, XTL_PROGRESS, 0);
 
@@ -166,6 +168,10 @@ bool xen_init_interface(xen_interface_t** xen)
     _xen->xlw.libxl_name_to_domid = dlsym(_xen->xlw.xl_handle, "libxl_name_to_domid");
     _xen->xlw.libxl_domid_to_name = dlsym(_xen->xlw.xl_handle, "libxl_domid_to_name");
     _xen->xlw.libxl_qemu_monitor_command = dlsym(_xen->xlw.xl_handle, "libxl_qemu_monitor_command");
+    if (!_xen->xlw.libxl_ctx_alloc || !_xen->xlw.libxl_ctx_free ||
+        !_xen->xlw.libxl_name_to_domid || !_xen->xlw.libxl_domid_to_name ||
+        !_xen->xlw.libxl_qemu_monitor_command)
+        goto err;
 
     if (_xen->xlw.libxl_ctx_alloc(&_xen->xl_ctx, LIBXL_VERSION, 0, _xen->xl_logger))
     {
@@ -191,6 +197,10 @@ bool xen_init_interface(xen_interface_t** xen)
     _xen->xlw.xenforeignmemory_resource_size = dlsym(_xen->xlw.xfm_handle, "xenforeignmemory_resource_size");
     _xen->xlw.xenforeignmemory_map_resource = dlsym(_xen->xlw.xfm_handle, "xenforeignmemory_map_resource");
     _xen->xlw.xenforeignmemory_unmap_resource = dlsym(_xen->xlw.xfm_handle, "xenforeignmemory_unmap_resource");
+    if (!_xen->xlw.xenforeignmemory_open || !_xen->xlw.xenforeignmemory_close ||
+        !_xen->xlw.xenforeignmemory_resource_size || !_xen->xlw.xenforeignmemory_map_resource ||
+        !_xen->xlw.xenforeignmemory_unmap_resource)
+        goto err;
     _xen->fmem = _xen->xlw.xenforeignmemory_open(0, 0);
 
     if ( !_xen->fmem )
