@@ -1170,8 +1170,8 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
 
     lazy_disarm_on_empty_hit(drakvuf, pa);
 
-    // Check if we have traps still active on this breakpoint
-    if ( !avoid_singlestep && g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, GSIZE_TO_POINTER(pa)) )
+    // Check if we have traps still active on this breakpoint (reinjected #BP skips view-0 singlestep)
+    if ( !avoid_singlestep && !event->interrupt_event.reinject && g_hash_table_lookup(drakvuf->breakpoint_lookup_pa, GSIZE_TO_POINTER(pa)) )
     {
         PRINT_DEBUG("Switching altp2m and to singlestep on vcpu %u\n", event->vcpu_id);
         event->slat_id = 0;
