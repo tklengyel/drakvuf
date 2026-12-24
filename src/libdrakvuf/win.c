@@ -311,7 +311,7 @@ bool win_enumerate_module_info_ctx_wow(drakvuf_t drakvuf, addr_t module_list_hea
         }
 
         /* if we are back at the list head, we are done */
-        if (module_list_head == tmp_next || !tmp_next)
+        if ((uint32_t)module_list_head == tmp_next || !tmp_next)
             break;
 
         if (!module_list_entry_is_fresh(visited_modules, tmp_next))
