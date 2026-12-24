@@ -273,6 +273,11 @@ bool drakvuf_init(
     if (!init_vmi(drakvuf, fast_singlestep))
         goto err;
 
+    /*
+     * Intentionally ignore drakvuf_init_os() failure here: if the guest is still
+     * booting (or OS-less, e.g. XTF), drakvuf->os remains VMI_OS_UNKNOWN so the
+     * caller can attach VMI hooks and retry drakvuf_init_os() later.
+     */
     drakvuf_init_os(drakvuf);
 
     if ( drakvuf->pm == VMI_PM_UNKNOWN )
