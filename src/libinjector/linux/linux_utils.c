@@ -297,10 +297,15 @@ bool save_rip_for_ret(drakvuf_t drakvuf, x86_registers_t* regs)
     return success;
 }
 
+static void free_trap(drakvuf_trap_t* trap)
+{
+    g_free(trap);
+}
+
 void free_bp_trap(drakvuf_t drakvuf, linux_injector_t injector, drakvuf_trap_t* trap)
 {
     injector->traps = g_slist_remove(injector->traps, trap);
-    drakvuf_remove_trap(drakvuf, trap, (drakvuf_trap_free_t)g_free);
+    drakvuf_remove_trap(drakvuf, trap, free_trap);
     injector->bp = NULL;
 }
 
