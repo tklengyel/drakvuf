@@ -820,10 +820,12 @@ event_response_t win_syscalls::create_process_cb(drakvuf_t drakvuf, drakvuf_trap
     {
         if (strstr(image_path_casefold, "explorer.exe"))
         {
-            this->create_process_hook = {};
-
             auto hook = createReturnHook<PluginResult>(info, &win_syscalls::create_process_ret_cb);
-            this->wait_process_creation_hook = std::move(hook);
+            if (hook)
+            {
+                this->create_process_hook = {};
+                this->wait_process_creation_hook = std::move(hook);
+            }
         }
         g_free(image_path_casefold);
     }
