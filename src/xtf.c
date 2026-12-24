@@ -154,7 +154,24 @@ enum vmi_cmd_id
     CMD_CTL_EXTRA_TRAP  = 15, /* kind in leaf[3:0], 1=enable / 0=disable in subleaf */
     CMD_SET_BP_TTL      = 16, /* slot in leaf[3:0], (ah_mode << 16) | ttl in subleaf */
     CMD_GET_AH_HITS     = 17, /* slot in leaf[3:0] -> RAX: ah_cb hit count */
+    CMD_SUBTEST_START   = 18, /* subtest id in leaf[3:0] */
+    CMD_SUBTEST_END     = 19, /* subtest id in leaf[3:0], subtest failures in subleaf */
 };
+
+static const char* const subtest_names[] =
+{
+    "bp_stealth_and_shadow",
+    "far_write_and_x_fallback",
+    "cross_page_write",
+    "doubletrap_and_reinject",
+    "multi_bp_and_teardown",
+    "lazy_disarm",
+    "memaccess_pre_post",
+    "reg_modify_and_catchall",
+    "non_altp2m_traps",
+    "api_hammering",
+};
+#define NUM_SUBTESTS (sizeof(subtest_names) / sizeof(subtest_names[0]))
 
 enum extra_trap_kind
 {
@@ -557,6 +574,23 @@ static void handle_core_cmd(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
             regs.rax = (arg1 < MAX_BP_SLOTS) ? slot_ah_hits[arg1] : 0;
             drakvuf_set_registers(drakvuf, info, &regs);
             break;
+        case CMD_SUBTEST_START:
+        {
+            const char* name = (arg1 < NUM_SUBTESTS) ? subtest_names[arg1] : "unknown";
+            printf("[XTF %u/%zu] Running: %s\n", arg1 + 1, NUM_SUBTESTS, name);
+            fflush(stdout);
+            break;
+        }
+        case CMD_SUBTEST_END:
+        {
+            const char* name = (arg1 < NUM_SUBTESTS) ? subtest_names[arg1] : "unknown";
+            if ( arg2 == 0 )
+                printf("[XTF %u/%zu] PASS: %s\n", arg1 + 1, NUM_SUBTESTS, name);
+            else
+                printf("[XTF %u/%zu] FAIL: %s (%u failures)\n", arg1 + 1, NUM_SUBTESTS, name, arg2);
+            fflush(stdout);
+            break;
+        }
         case CMD_DONE:
             core_done = true;
             core_failures = arg2;
