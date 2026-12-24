@@ -152,6 +152,8 @@ enum vmi_cmd_id
     CMD_SET_BP_REDIRECT = 13, /* slot in leaf[3:0], target RIP in subleaf (0 clears) */
     CMD_GET_EXTRA_HITS  = 14, /* kind in leaf[3:0] -> RAX: hit count */
     CMD_CTL_EXTRA_TRAP  = 15, /* kind in leaf[3:0], 1=enable / 0=disable in subleaf */
+    CMD_SET_BP_TTL      = 16, /* slot in leaf[3:0], (ah_mode << 16) | ttl in subleaf */
+    CMD_GET_AH_HITS     = 17, /* slot in leaf[3:0] -> RAX: ah_cb hit count */
 };
 
 enum extra_trap_kind
@@ -178,6 +180,9 @@ static drakvuf_trap_t slot_traps[MAX_BP_SLOTS];
 static bool slot_active[MAX_BP_SLOTS];
 static uint32_t slot_hits[MAX_BP_SLOTS];
 static addr_t slot_redirect[MAX_BP_SLOTS];
+static uint32_t slot_ah_hits[MAX_BP_SLOTS];
+static uint64_t slot_pending_ttl[MAX_BP_SLOTS];
+static uint32_t slot_pending_ah_mode[MAX_BP_SLOTS];
 
 static drakvuf_trap_t mem_traps[MAX_MEM_SLOTS];
 static bool mem_active[MAX_MEM_SLOTS];
@@ -249,6 +254,13 @@ static event_response_t core_bp_callback(drakvuf_t drakvuf, drakvuf_trap_info_t*
         drakvuf_set_registers(drakvuf, info, &regs);
     }
     return 0;
+}
+
+static void core_bp_ah_callback(drakvuf_t drakvuf __attribute__((unused)), drakvuf_trap_t* trap)
+{
+    size_t slot = (size_t)trap->data;
+    if ( slot < MAX_BP_SLOTS )
+        slot_ah_hits[slot]++;
 }
 
 /*
@@ -323,13 +335,20 @@ static void cmd_add_bp(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint32_t sl
         return;
     }
 
+    uint64_t ttl = slot_pending_ttl[slot];
+    uint32_t ah_mode = slot_pending_ah_mode[slot];
+    slot_pending_ttl[slot] = UNLIMITED_TTL;
+    slot_pending_ah_mode[slot] = 0;
+
     slot_hits[slot] = 0;
+    slot_ah_hits[slot] = 0;
     slot_redirect[slot] = 0;
     slot_traps[slot] = (drakvuf_trap_t)
     {
         .type = BREAKPOINT,
         .cb = core_bp_callback,
-        .ttl = UNLIMITED_TTL,
+        .ttl = ttl,
+        .ah_cb = (ah_mode == 1) ? core_bp_ah_callback : NULL,
         .data = (void*)(size_t)slot,
         .breakpoint.lookup_type = LOOKUP_NONE,
         .breakpoint.addr_type = ADDR_PA,
@@ -470,7 +489,7 @@ static void cmd_ctl_extra_trap(drakvuf_t drakvuf, uint32_t kind, bool enable)
 static void handle_core_cmd(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     core_mode = true;
-    uint32_t cmd = (info->cpuid->leaf >> 4) & 0xfu;
+    uint32_t cmd = (info->cpuid->leaf >> 4) & 0xffu;
     uint32_t arg1 = info->cpuid->leaf & 0xfu;
     uint32_t arg2 = info->cpuid->subleaf;
     x86_registers_t regs = *info->regs;
@@ -527,6 +546,17 @@ static void handle_core_cmd(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
         case CMD_CTL_EXTRA_TRAP:
             cmd_ctl_extra_trap(drakvuf, arg1, arg2 != 0);
             break;
+        case CMD_SET_BP_TTL:
+            if ( arg1 < MAX_BP_SLOTS )
+            {
+                slot_pending_ttl[arg1] = arg2 & 0xffffu;
+                slot_pending_ah_mode[arg1] = (arg2 >> 16) & 0xffffu;
+            }
+            break;
+        case CMD_GET_AH_HITS:
+            regs.rax = (arg1 < MAX_BP_SLOTS) ? slot_ah_hits[arg1] : 0;
+            drakvuf_set_registers(drakvuf, info, &regs);
+            break;
         case CMD_DONE:
             core_done = true;
             core_failures = arg2;
@@ -549,7 +579,7 @@ static void handle_core_cmd(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 
 event_response_t cpuid_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
-    if ( (info->cpuid->leaf & 0xffffff00u) == 0xdeadc000u )
+    if ( (info->cpuid->leaf & 0xfffff000u) == 0xdeadc000u )
     {
         handle_core_cmd(drakvuf, info);
         return 0;
@@ -590,12 +620,14 @@ event_response_t cpuid_callback(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return 0;
 }
 
-static bool parse_args(int argc, char** argv, bool* fast_singlestep, const char** domain)
+static bool parse_args(int argc, char** argv, bool* fast_singlestep, uint64_t* traps_ttl, const char** domain)
 {
     for ( int i = 1; i < argc; i++ )
     {
         if ( strcmp(argv[i], "--fast-singlestep") == 0 )
             *fast_singlestep = true;
+        else if ( strcmp(argv[i], "--traps-ttl") == 0 && i + 1 < argc )
+            *traps_ttl = strtoull(argv[++i], NULL, 0);
         else if ( !*domain )
             *domain = argv[i];
         else
@@ -627,15 +659,16 @@ static void cleanup_core_traps(drakvuf_t drakvuf)
 int main(int argc, char** argv)
 {
     bool fast_singlestep = false;
+    uint64_t traps_ttl = 5;
     const char* domain = NULL;
 
-    if ( !parse_args(argc, argv, &fast_singlestep, &domain) )
+    if ( !parse_args(argc, argv, &fast_singlestep, &traps_ttl, &domain) )
     {
-        printf("Usage: %s [--fast-singlestep] <domain>\n", argv[0]);
+        printf("Usage: %s [--fast-singlestep] [--traps-ttl <N>] <domain>\n", argv[0]);
         return 1;
     }
 
-    if ( !drakvuf_init(&drakvuf, domain, NULL, NULL, true, 0, fast_singlestep, UNLIMITED_TTL, NULL, true, false) )
+    if ( !drakvuf_init(&drakvuf, domain, NULL, NULL, true, 0, fast_singlestep, traps_ttl, NULL, true, false) )
     {
         fprintf(stderr, "Failed to initialize on domain %s\n", domain);
         return 1;
