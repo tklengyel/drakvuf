@@ -1031,6 +1031,22 @@ static void lazy_disarm_on_empty_hit(drakvuf_t drakvuf, addr_t pa)
         breakpoint_release_pa_entry(drakvuf, s);
 }
 
+static event_response_t apply_int3_rf(vmi_event_t* event)
+{
+    /*
+     * If any hardware breakpoint (DR0-DR3) is enabled in DR7, set EFLAGS.RF so
+     * re-executing the original instruction in view 0 does not re-trigger a
+     * hardware execution breakpoint in an infinite #DB loop. Guarding on DR7
+     * avoids forcing VMI_EVENT_RESPONSE_SET_REGISTERS on normal INT3 hits.
+     */
+    if ( event->x86_regs->dr7 & 0xff )
+    {
+        event->x86_regs->rflags |= (1ULL << 16);
+        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    }
+    return 0;
+}
+
 static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
 {
     event_response_t rsp = 0;
@@ -1185,8 +1201,7 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
          * view 0 does not re-trigger a hardware execution breakpoint in an
          * infinite #DB loop.
          */
-        event->x86_regs->rflags |= (1ULL << 16);
-        rsp |= VMI_EVENT_RESPONSE_SET_REGISTERS;
+        rsp |= apply_int3_rf(event);
 
         // TODO: once support for Xen versions before 4.14 is dropped remove these lines
         drakvuf->step_event[event->vcpu_id]->callback = vmi_reset_trap;
