@@ -1031,6 +1031,22 @@ static void lazy_disarm_on_empty_hit(drakvuf_t drakvuf, addr_t pa)
         breakpoint_release_pa_entry(drakvuf, s);
 }
 
+static event_response_t apply_int3_rf(vmi_event_t* event)
+{
+    /*
+     * If any hardware breakpoint (DR0-DR3) is enabled in DR7, set EFLAGS.RF so
+     * re-executing the original instruction in view 0 does not re-trigger a
+     * hardware execution breakpoint in an infinite #DB loop. Guarding on DR7
+     * avoids forcing VMI_EVENT_RESPONSE_SET_REGISTERS on normal INT3 hits.
+     */
+    if ( event->x86_regs->dr7 & 0xff )
+    {
+        event->x86_regs->rflags |= (1ULL << 16);
+        return VMI_EVENT_RESPONSE_SET_REGISTERS;
+    }
+    return 0;
+}
+
 static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
 {
     event_response_t rsp = 0;
@@ -1176,6 +1192,16 @@ static event_response_t _int3_cb(drakvuf_t drakvuf, vmi_event_t* event)
         PRINT_DEBUG("Switching altp2m and to singlestep on vcpu %u\n", event->vcpu_id);
         event->slat_id = 0;
         event->next_slat_id = drakvuf->altp2m_idx;
+
+        /*
+         * If any hardware breakpoint (DR0-DR3) is enabled in DR7, the guest's
+         * instruction-breakpoint check already passed to reach our 0xCC (either
+         * no match, or #DB fired and returned with EFLAGS.RF=1 which 0xCC then
+         * cleared). Set EFLAGS.RF so re-executing the original instruction in
+         * view 0 does not re-trigger a hardware execution breakpoint in an
+         * infinite #DB loop.
+         */
+        rsp |= apply_int3_rf(event);
 
         // TODO: once support for Xen versions before 4.14 is dropped remove these lines
         drakvuf->step_event[event->vcpu_id]->callback = vmi_reset_trap;
@@ -1908,6 +1934,63 @@ static void add_trap_to_breakpoint(drakvuf_t drakvuf, drakvuf_trap_t* trap, stru
  * The shadow page for gfn, not in remapped_gfns yet: one taken back from another gfn, else a new page of the
  * domain. NULL when the domain already has MAX_SHADOW_PAGES of them, in use and free together.
  */
+static bool populate_shadow_gfn(drakvuf_t drakvuf, xen_pfn_t* gfn)
+{
+    if ( xen_populate_physmap(drakvuf->xen, drakvuf->domID, gfn) )
+        return true;
+
+    uint64_t limit_kb = drakvuf->init_memsize + ((uint64_t)(MAX_SHADOW_PAGES + 1) << (XC_PAGE_SHIFT - 10));
+    if ( drakvuf->cur_maxmemkb >= limit_kb )
+        return false;
+
+    uint64_t next_kb = drakvuf->cur_maxmemkb + SHADOW_MAXMEM_STEP_KB;
+    if ( next_kb > limit_kb )
+        next_kb = limit_kb;
+
+    if ( !xen_set_maxmemkb(drakvuf->xen, drakvuf->domID, next_kb) )
+        return false;
+
+    drakvuf->cur_maxmemkb = next_kb;
+    return xen_populate_physmap(drakvuf->xen, drakvuf->domID, gfn);
+}
+
+static bool prealloc_shadow_pages(drakvuf_t drakvuf)
+{
+    GSList* tail = NULL;
+
+    for ( unsigned int i = 0; i < INITIAL_SHADOW_PAGES; i++ )
+    {
+        struct remapped_gfn* rg = (struct remapped_gfn*)g_slice_alloc0(sizeof(struct remapped_gfn));
+        rg->r = ++(drakvuf->max_gpfn);
+
+        if ( !populate_shadow_gfn(drakvuf, &rg->r) )
+        {
+            g_slice_free(struct remapped_gfn, rg);
+            return false;
+        }
+
+        if ( VMI_FAILURE == vmi_slat_change_gfn(drakvuf->vmi, drakvuf->altp2m_idr, rg->r, drakvuf->sink_page_gfn) ||
+            VMI_FAILURE == vmi_slat_change_gfn(drakvuf->vmi, drakvuf->altp2m_idrx, rg->r, drakvuf->sink_page_gfn) )
+        {
+            xen_decrease_reservation(drakvuf->xen, drakvuf->domID, &rg->r);
+            g_slice_free(struct remapped_gfn, rg);
+            return false;
+        }
+
+        GSList* node = g_slist_alloc();
+        node->data = rg;
+        node->next = NULL;
+        if ( tail )
+            tail->next = node;
+        else
+            drakvuf->free_shadow_pages = node;
+        tail = node;
+        drakvuf->free_shadow_count++;
+    }
+
+    return true;
+}
+
 static struct remapped_gfn* alloc_remapped_gfn(drakvuf_t drakvuf, xen_pfn_t gfn)
 {
     struct remapped_gfn* remapped_gfn;
@@ -1934,7 +2017,7 @@ static struct remapped_gfn* alloc_remapped_gfn(drakvuf_t drakvuf, xen_pfn_t gfn)
     remapped_gfn->o = gfn;
     remapped_gfn->r = ++(drakvuf->max_gpfn);
 
-    int rc = xen_populate_physmap(drakvuf->xen, drakvuf->domID, &remapped_gfn->r);
+    int rc = populate_shadow_gfn(drakvuf, &remapped_gfn->r);
     PRINT_DEBUG("Physmap populated? %i\n", rc);
     if (!rc)
     {
@@ -2528,9 +2611,34 @@ void drakvuf_toggle_context_based_interception(drakvuf_t drakvuf)
     drakvuf_resume(drakvuf);
 }
 
+static bool setup_sink_page(drakvuf_t drakvuf)
+{
+    if ( drakvuf->init_memsize )
+        xen_set_maxmemkb(drakvuf->xen, drakvuf->domID, drakvuf->init_memsize);
+
+    drakvuf->cur_maxmemkb = drakvuf->init_memsize;
+    drakvuf->sink_page_gfn = ++(drakvuf->max_gpfn);
+
+    int rc = populate_shadow_gfn(drakvuf, &drakvuf->sink_page_gfn);
+    PRINT_DEBUG("Physmap populated? %i\n", rc);
+    if (!rc)
+        return false;
+
+    uint8_t fmask[VMI_PS_4KB] = {[0 ... VMI_PS_4KB-1] = 0xFF};
+    if (VMI_FAILURE == vmi_write_pa(drakvuf->vmi, drakvuf->sink_page_gfn<<12, VMI_PS_4KB, &fmask, NULL))
+    {
+        PRINT_DEBUG("Failed to mask FF to the empty page\n");
+        return false;
+    }
+
+    return true;
+}
+
 bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
 {
-    int rc;
+
+    /* Capture original maxmem before vmi_init() (LibVMI raises it to ~0). */
+    drakvuf->init_memsize = xen_get_maxmemkb(drakvuf->xen, drakvuf->domID);
 
     vmi_init_data_t* init_data = (vmi_init_data_t*)g_try_malloc0(sizeof(vmi_init_data_t) + sizeof(vmi_init_data_entry_t));
     if ( !init_data )
@@ -2566,7 +2674,6 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
         return 0;
     }
     drakvuf->vcpus = vcpus;
-    drakvuf->init_memsize = xen_get_maxmemkb(drakvuf->xen, drakvuf->domID);
 
     drakvuf->max_gpfn = vmi_get_max_physical_address(drakvuf->vmi) >> XC_PAGE_SHIFT;
     if ( !drakvuf->max_gpfn )
@@ -2610,25 +2717,8 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
         }
     }
 
-    /* domain->max_pages is mostly just an annoyance that we can safely ignore */
-    rc = xen_set_maxmemkb(drakvuf->xen, drakvuf->domID, ~0);
-    PRINT_DEBUG("Max mem set? %i\n", rc);
-    if (!rc)
+    if ( !setup_sink_page(drakvuf) )
         return 0;
-
-    drakvuf->sink_page_gfn = ++(drakvuf->max_gpfn);
-
-    rc = xen_populate_physmap(drakvuf->xen, drakvuf->domID, &drakvuf->sink_page_gfn);
-    PRINT_DEBUG("Physmap populated? %i\n", rc);
-    if (!rc)
-        return 0;
-
-    uint8_t fmask[VMI_PS_4KB] = {[0 ... VMI_PS_4KB-1] = 0xFF};
-    if (VMI_FAILURE == vmi_write_pa(drakvuf->vmi, drakvuf->sink_page_gfn<<12, VMI_PS_4KB, &fmask, NULL))
-    {
-        PRINT_DEBUG("Failed to mask FF to the empty page\n");
-        return 0;
-    }
 
     bool altp2m = xen_set_altp2m_params(drakvuf->xen, drakvuf->domID);
     PRINT_DEBUG("Altp2m params set: %i\n", altp2m);
@@ -2706,6 +2796,12 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
     if (VMI_FAILURE == vmi_set_mem_event(drakvuf->vmi, drakvuf->sink_page_gfn, VMI_MEMACCESS_RWX, drakvuf->altp2m_idrx))
     {
         PRINT_DEBUG("Sink page protection failed in IDRX view\n");
+        return 0;
+    }
+
+    if ( !prealloc_shadow_pages(drakvuf) )
+    {
+        PRINT_DEBUG("Initial shadow page preallocation failed\n");
         return 0;
     }
 
