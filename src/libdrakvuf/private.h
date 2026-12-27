@@ -155,6 +155,8 @@
  * until drakvuf closes, and the guest decides how many pages get a breakpoint. 65536 pages are 256 MB.
  */
 #define MAX_SHADOW_PAGES 0x10000
+#define INITIAL_SHADOW_PAGES 16
+#define SHADOW_MAXMEM_STEP_KB 4096
 
 /*
  * Shadow pages are taken back only between events (reclaim_shadow_pages), so this many are kept available for the
@@ -252,6 +254,7 @@ struct drakvuf
     page_mode_t pm;
     unsigned int vcpus;
     uint64_t init_memsize;
+    uint64_t cur_maxmemkb;
     xen_pfn_t max_gpfn;
     addr_t kernbase;
     addr_t kpgd;
