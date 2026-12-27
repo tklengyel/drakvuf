@@ -2596,9 +2596,31 @@ void drakvuf_toggle_context_based_interception(drakvuf_t drakvuf)
     drakvuf_resume(drakvuf);
 }
 
+static bool setup_sink_page(drakvuf_t drakvuf)
+{
+    if ( drakvuf->init_memsize )
+        xen_set_maxmemkb(drakvuf->xen, drakvuf->domID, drakvuf->init_memsize);
+
+    drakvuf->cur_maxmemkb = drakvuf->init_memsize;
+    drakvuf->sink_page_gfn = ++(drakvuf->max_gpfn);
+
+    int rc = populate_shadow_gfn(drakvuf, &drakvuf->sink_page_gfn);
+    PRINT_DEBUG("Physmap populated? %i\n", rc);
+    if (!rc)
+        return false;
+
+    uint8_t fmask[VMI_PS_4KB] = {[0 ... VMI_PS_4KB-1] = 0xFF};
+    if (VMI_FAILURE == vmi_write_pa(drakvuf->vmi, drakvuf->sink_page_gfn<<12, VMI_PS_4KB, &fmask, NULL))
+    {
+        PRINT_DEBUG("Failed to mask FF to the empty page\n");
+        return false;
+    }
+
+    return true;
+}
+
 bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
 {
-    int rc;
 
     /* Capture original maxmem before vmi_init() (LibVMI raises it to ~0). */
     drakvuf->init_memsize = xen_get_maxmemkb(drakvuf->xen, drakvuf->domID);
@@ -2637,8 +2659,6 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
         return 0;
     }
     drakvuf->vcpus = vcpus;
-    if ( drakvuf->init_memsize )
-        xen_set_maxmemkb(drakvuf->xen, drakvuf->domID, drakvuf->init_memsize);
 
     drakvuf->max_gpfn = vmi_get_max_physical_address(drakvuf->vmi) >> XC_PAGE_SHIFT;
     if ( !drakvuf->max_gpfn )
@@ -2682,20 +2702,8 @@ bool init_vmi(drakvuf_t drakvuf, bool fast_singlestep)
         }
     }
 
-    drakvuf->cur_maxmemkb = drakvuf->init_memsize;
-    drakvuf->sink_page_gfn = ++(drakvuf->max_gpfn);
-
-    rc = populate_shadow_gfn(drakvuf, &drakvuf->sink_page_gfn);
-    PRINT_DEBUG("Physmap populated? %i\n", rc);
-    if (!rc)
+    if ( !setup_sink_page(drakvuf) )
         return 0;
-
-    uint8_t fmask[VMI_PS_4KB] = {[0 ... VMI_PS_4KB-1] = 0xFF};
-    if (VMI_FAILURE == vmi_write_pa(drakvuf->vmi, drakvuf->sink_page_gfn<<12, VMI_PS_4KB, &fmask, NULL))
-    {
-        PRINT_DEBUG("Failed to mask FF to the empty page\n");
-        return 0;
-    }
 
     bool altp2m = xen_set_altp2m_params(drakvuf->xen, drakvuf->domID);
     PRINT_DEBUG("Altp2m params set: %i\n", altp2m);
