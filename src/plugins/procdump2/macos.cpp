@@ -224,7 +224,7 @@ void macos_procdump::add_present_runs(vmi_instance_t vmi, addr_t dtb, addr_t sta
         for (int shift = 39; shift >= 12; shift -= 9)
         {
             span = 1ULL << shift;
-            if (VMI_FAILURE == vmi_read_64_pa(vmi, table + ((va >> shift) & 0x1ff) * 8, &entry) || !(entry & PTE_PRESENT))
+            if (VMI_FAILURE == vmi_read_pa(vmi, table + ((va >> shift) & 0x1ff) * 8, sizeof(entry), &entry, nullptr) || !(entry & PTE_PRESENT))
                 break;
             if (shift == 12 || ((shift == 21 || shift == 30) && (entry & PTE_LARGE)))
             {
