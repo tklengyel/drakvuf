@@ -404,6 +404,8 @@ if PLUGIN_MEMACCESSMON
 sources += memaccessmon/memaccessmon.cpp
 sources += memaccessmon/memaccessmon.h
 sources += memaccessmon/private.h
+sources += memaccessmon/macos.cpp
+sources += memaccessmon/macos.h
 endif
 
 if PLUGIN_UNIXSOCKETMON

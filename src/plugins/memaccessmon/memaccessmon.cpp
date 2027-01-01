@@ -215,8 +215,19 @@ event_response_t memaccessmon::readwrite_cb(drakvuf_t drakvuf, drakvuf_trap_info
 memaccessmon::memaccessmon(drakvuf_t drakvuf, output_format_t output)
     : pluginex(drakvuf, output), format(output)
 {
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        this->macos = std::make_unique<macos_memaccessmon>(drakvuf, output);
+        return;
+    }
+
     PRINT_DEBUG("[MEMACCESSMON] Starting initialization...\n");
     this->write_hook = createSyscallHook("NtWriteVirtualMemory", &memaccessmon::readwrite_cb);
     this->read_hook = createSyscallHook("NtReadVirtualMemory", &memaccessmon::readwrite_cb);
     this->read_ex_hook = createSyscallHook("NtReadVirtualMemoryEx", &memaccessmon::readwrite_cb);
+}
+
+bool memaccessmon::stop_impl()
+{
+    return this->macos ? this->macos->stop() : pluginex::stop_impl();
 }
