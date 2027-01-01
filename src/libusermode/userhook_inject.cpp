@@ -194,8 +194,10 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
 
     if (drakvuf_lookup_injection(drakvuf, info))
     {
+        if (!drakvuf_remove_injection(drakvuf, info))
+            return VMI_EVENT_RESPONSE_NONE;
+
         check_stack_marker(drakvuf, info, dll_meta);
-        drakvuf_remove_injection(drakvuf, info);
         plugin->decrement_injection_in_progress_count(proc_data);
     }
 
@@ -204,17 +206,24 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         PRINT_DEBUG("[USERHOOK] Premature stop\n");
         if (dll_meta->in_progress)
         {
-            drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
+            if (DRAKVUF_MUTATE_OK != drakvuf_set_registers(drakvuf, info, &dll_meta->regs))
+                PRINT_DEBUG("[USERHOOK] [%8zu] Register restore on stop failed, guest thread left on injected stack\n",
+                    info->event_uid);
             dll_meta->in_progress = false;
         }
         return VMI_EVENT_RESPONSE_NONE;
     }
 
-    if (!dll_meta->in_progress)
+    x86_registers_t original_regs;
+    memcpy(&original_regs, info->regs, sizeof(x86_registers_t));
+    auto mark_injection_started = [&]()
     {
-        dll_meta->in_progress = true;
-        memcpy(&dll_meta->regs, info->regs, sizeof(x86_registers_t));
-    }
+        if (!dll_meta->in_progress)
+        {
+            dll_meta->in_progress = true;
+            memcpy(&dll_meta->regs, &original_regs, sizeof(x86_registers_t));
+        }
+    };
 
     while (dll_meta->pf_current_addr <= dll_meta->pf_max_addr)
     {
@@ -228,6 +237,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         addr_t stack_pointer;
         if (DRAKVUF_MUTATE_OK == inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), dll_meta->pf_current_addr, &stack_pointer))
         {
+            mark_injection_started();
             PRINT_DEBUG("[USERHOOK] Export info not accessible, page fault %llx\n", (unsigned long long)dll_meta->pf_current_addr);
             dll_meta->pf_current_addr += VMI_PS_4KB;
             get_trap_params<call_result_t>(info->trap)->set_result_call_params(info, stack_pointer);
@@ -255,6 +265,7 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
         auto status = inject_copy_memory(plugin, drakvuf, info, info->trap->cb, dll_meta->set_stack_marker(), exec_func, &stack_pointer);
         if (DRAKVUF_MUTATE_OK == status)
         {
+            mark_injection_started();
             PRINT_DEBUG("[USERHOOK] Target addr not accessible, page fault %llx\n", (unsigned long long)exec_func);
             target.state = HOOK_PAGEFAULT_RETRY;
             get_trap_params<call_result_t>(info->trap)->set_result_call_params(info, stack_pointer);
@@ -268,8 +279,16 @@ event_response_t internal_perform_hooking_injection(drakvuf_t drakvuf, drakvuf_t
     PRINT_DEBUG("[USERHOOK] Done, flag DLL as hooked\n");
     if (dll_meta->in_progress)
     {
-        drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
+        auto status = drakvuf_set_registers(drakvuf, info, &dll_meta->regs);
         dll_meta->in_progress = false;
+        if (DRAKVUF_MUTATE_OK != status)
+        {
+            // this should not happen
+            PRINT_DEBUG("[USERHOOK] [%8zu] Register restore %s for %s\n", info->event_uid,
+                DRAKVUF_MUTATE_BUSY == status ? "busy" : "failed", info->trap->name ?: "?");
+            drakvuf_interrupt(drakvuf, SIGDRAKVUFERROR);
+            return VMI_EVENT_RESPONSE_NONE;
+        }
     }
     dll_meta->v.is_hooked = true;
     return VMI_EVENT_RESPONSE_NONE;

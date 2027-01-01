@@ -147,12 +147,8 @@ struct rh_data_t
     // Additional data. Stored here for optimalization.
     target_hook_state state;
     vmi_pid_t target_process_pid;
-    uint32_t target_process_tid = 0;
-    uint64_t target_process_rsp = 0;
     addr_t target_process_dtb;
     addr_t func_addr;
-    x86_registers_t regs{};
-    bool inject_in_progress{false};
 
     // We need to pass this around as we need offsets.
     userhook* userhook_plugin;

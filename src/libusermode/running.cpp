@@ -194,38 +194,18 @@ bool get_func_addr(
 
 
 /*
- * Bring the target function's page in: a page fault, or an injected MmCopyVirtualMemory in injection mode. True if
- * requested, or if the thread cannot take one now (it belongs to another injection; it is not touched, the trap
- * waits for another hit).
+ * Bring the target function's page in with a page fault. True if requested, or if the 
+ * thread cannot take one now (it belongs to another injection or this event already has 
+ * a page fault pending; it is not touched, the trap waits for another hit).
  */
-static bool request_function_page(drakvuf_t drakvuf, drakvuf_trap_info_t* info, vmi_instance_t vmi,
+static bool request_function_page(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
     userhook* userhook_plugin, rh_data_t* rh_data, const proc_data_t& proc_data)
 {
-    (void)vmi;
-    if (userhook_plugin->injection_mode)
-    {
-        memcpy(&rh_data->regs, info->regs, sizeof(x86_registers_t));
-        rh_data->target_process_tid = proc_data.tid;
-        rh_data->target_process_rsp = info->regs->rsp;
-        rh_data->inject_in_progress = true;
-        addr_t stack_pointer;
-        auto status = inject_copy_memory(userhook_plugin, drakvuf, info, info->trap->cb, nullptr, rh_data->func_addr,
-                &stack_pointer);
-        if (DRAKVUF_MUTATE_OK != status)
-        {
-            rh_data->inject_in_progress = false;
-            // Busy: not now, the trap waits for another hit
-            return DRAKVUF_MUTATE_BUSY == status;
-        }
-    }
-    else
-    {
-        auto pf = drakvuf_request_page_fault(drakvuf, info, rh_data->func_addr, 0);
-        if (DRAKVUF_MUTATE_BUSY == pf)
-            return true;
-        if (DRAKVUF_MUTATE_OK != pf)
-            return false;
-    }
+    auto pf = drakvuf_request_page_fault(drakvuf, info, rh_data->func_addr, 0);
+    if (DRAKVUF_MUTATE_BUSY == pf)
+        return true;
+    if (DRAKVUF_MUTATE_OK != pf)
+        return false;
 
     rh_data->state = HOOK_PAGEFAULT_RETRY;
     userhook_plugin->increment_injection_in_progress_count(proc_data);
@@ -253,23 +233,12 @@ event_response_t hook_process_cb(
     userhook* userhook_plugin = rh_data->userhook_plugin;
     auto proc_data = get_proc_data(drakvuf, info);
 
-    if (userhook_plugin->injection_mode && rh_data->inject_in_progress)
-    {
-        if (!drakvuf_check_return_context(drakvuf, info, rh_data->target_process_pid, rh_data->target_process_tid, rh_data->target_process_rsp))
-            return VMI_EVENT_RESPONSE_NONE;
+    if (proc_data.pid != rh_data->target_process_pid)
+        return VMI_EVENT_RESPONSE_NONE;
 
-        // Back from the injected call: the thread continues with its registers from before it (a new injection in
-        // this callback is then busy and waits for a later hit)
-        drakvuf_set_registers(drakvuf, info, &rh_data->regs);
-        rh_data->inject_in_progress = false;
-    }
-    else
-    {
-        if (proc_data.pid != rh_data->target_process_pid)
-            return VMI_EVENT_RESPONSE_NONE;
-    }
-
-    userhook_plugin->decrement_injection_in_progress_count(proc_data);
+    // Only the hit that follows our own page-fault request has an in-progress entry to consume
+    if (rh_data->state == HOOK_PAGEFAULT_RETRY)
+        userhook_plugin->decrement_injection_in_progress_count(proc_data);
 
     if (rh_data->state == HOOK_FIRST_TRY)
     {
@@ -314,7 +283,7 @@ event_response_t hook_process_cb(
             }
 
             // Otherwise request page fault, exit and wait for hook_process_cb to be hit again.
-            if (request_function_page(drakvuf, info, vmi, userhook_plugin, rh_data, proc_data))
+            if (request_function_page(drakvuf, info, userhook_plugin, rh_data, proc_data))
                 return VMI_EVENT_RESPONSE_NONE;
             userhook_plugin->remove_running_trap(drakvuf, info->trap);
             return VMI_EVENT_RESPONSE_NONE;

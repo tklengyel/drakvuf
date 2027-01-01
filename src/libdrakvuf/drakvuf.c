@@ -1556,8 +1556,9 @@ void drakvuf_remove_exclusive_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     drakvuf_release_vmi(drakvuf);
 }
 
-void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+bool drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
+    bool removed = false;
     drakvuf_lock_and_get_vmi(drakvuf);
 
     // Only the owner removes the entry, and not the one of an exclusive injection: that one goes together with its
@@ -1565,11 +1566,14 @@ void drakvuf_remove_injection(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     if (drakvuf_lookup_injection(drakvuf, info) == info->trap &&
         !g_hash_table_lookup(drakvuf->exclusive_injections, injection_key(info)))
     {
-        if (!g_hash_table_remove(drakvuf->injections_in_progress, injection_key(info)))
+        if (g_hash_table_remove(drakvuf->injections_in_progress, injection_key(info)))
+            removed = true;
+        else
             PRINT_DEBUG("drakvuf_remove_injection: failed to remove from hash table\n");
     }
 
     drakvuf_release_vmi(drakvuf);
+    return removed;
 }
 
 void drakvuf_foreign_change_refused(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const char* what)
