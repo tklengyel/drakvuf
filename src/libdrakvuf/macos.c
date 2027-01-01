@@ -118,6 +118,8 @@
 #define MACOS_MAX_PROCESSES 0x10000
 /* Bound on the depth of a path. */
 #define MACOS_MAX_PATH_DEPTH 256
+/* PATH_MAX: the longest path, and longer than the name of a file or of a process */
+#define MACOS_MAX_STRING 1024
 /* vnode v_flag: root of its filesystem; target of a firmlink */
 #define MACOS_VROOT 0x000001
 #define MACOS_VFMLINKTARGET 0x20000000
@@ -174,7 +176,7 @@ static char* kernel_read_str(drakvuf_t drakvuf, addr_t addr)
         .addr = addr
     );
 
-    return vmi_read_str(drakvuf->vmi, &ctx);
+    return read_str_bounded(drakvuf->vmi, &ctx, MACOS_MAX_STRING);
 }
 
 addr_t macos_get_current_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -954,7 +956,7 @@ addr_t macos_exportsym_to_va(drakvuf_t drakvuf, addr_t process_addr, const char*
             .addr = image[1]
         );
 
-        char* path = vmi_read_str(drakvuf->vmi, &ctx);
+        char* path = read_str_bounded(drakvuf->vmi, &ctx, MACOS_MAX_STRING);
         if ( !path )
             continue;
 

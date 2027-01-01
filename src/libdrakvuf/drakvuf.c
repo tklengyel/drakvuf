@@ -867,6 +867,34 @@ bool drakvuf_get_process_data(drakvuf_t drakvuf, addr_t process_base, proc_data_
     return success;
 }
 
+/*
+ * A string of the guest, cut at max characters. vmi_read_str() goes on until it finds a NUL, and
+ * the guest decides where that is: a process can put gigabytes behind the path it gives to open().
+ */
+char* read_str_bounded(vmi_instance_t vmi, const access_context_t* ctx, size_t max)
+{
+    access_context_t _ctx = *ctx;
+    char buffer[VMI_PS_4KB];
+    GString* str = NULL;
+
+    // Page by page: the string may end right before a page that is not mapped
+    while ( !str || str->len < max )
+    {
+        size_t chunk = MIN(VMI_PS_4KB - (_ctx.addr & (VMI_PS_4KB - 1)), max - (str ? str->len : 0));
+        if ( VMI_FAILURE == vmi_read(vmi, &_ctx, chunk, buffer, NULL) )
+            break;
+
+        size_t len = strnlen(buffer, chunk);
+        str = str ?: g_string_new(NULL);
+        g_string_append_len(str, buffer, len);
+        if ( len < chunk )
+            break;
+        _ctx.addr += len;
+    }
+
+    return str ? g_string_free(str, FALSE) : NULL;
+}
+
 char* drakvuf_read_ascii_str(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t addr)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
@@ -877,7 +905,7 @@ char* drakvuf_read_ascii_str(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_
         .addr = addr
     );
 
-    char* ret = vmi_read_str(drakvuf->vmi, &ctx);
+    char* ret = read_str_bounded(drakvuf->vmi, &ctx, DRAKVUF_MAX_STRING);
 
     drakvuf_release_vmi(drakvuf);
 

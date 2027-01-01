@@ -144,6 +144,9 @@
  */
 #define VMI_FLUSH_RATE 100
 
+/* The longest string drakvuf_read_ascii_str() reads from the guest */
+#define DRAKVUF_MAX_STRING 0x10000
+
 /*
  * How many vCPUs are supported per single DomU
  * this value could be increased if needed
@@ -453,6 +456,8 @@ bool drakvuf_get_current_process_data(drakvuf_t drakvuf,
 bool drakvuf_get_process_data_priv(drakvuf_t drakvuf,
     addr_t process_base,
     proc_data_priv_t* proc_data);
+
+char* read_str_bounded(vmi_instance_t vmi, const access_context_t* ctx, size_t max) NOEXCEPT;
 
 char* drakvuf_get_current_process_name(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info,
