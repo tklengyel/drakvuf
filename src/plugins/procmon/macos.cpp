@@ -249,6 +249,27 @@ event_response_t macos_procmon::exec_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     return VMI_EVENT_RESPONSE_NONE;
 }
 
+/* The proc the program runs in, or 0. *new_pid is set to 0 when it is not the PID of a child of the caller. */
+static addr_t started_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool replaces_caller, int* new_pid)
+{
+    addr_t process = 0;
+    bool found = *new_pid > 0 && drakvuf_find_process(drakvuf, *new_pid, nullptr, &process);
+
+    // exec gives the program a new proc, which takes over the PID: the thread that returns here still belongs to the old one
+    if (replaces_caller)
+        return found ? process : info->proc_data.base_addr;
+
+    // The PID was read in the memory of the caller, where another of its threads may have changed it
+    vmi_pid_t parent = -1;
+    if (found && drakvuf_get_process_ppid(drakvuf, process, &parent) && parent == info->proc_data.pid)
+        return process;
+
+    // A child that has ended already is not found: its PID is given as the caller has it
+    if (found)
+        *new_pid = 0;
+    return 0;
+}
+
 event_response_t macos_procmon::exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<macos_exec_data>(info);
@@ -280,11 +301,7 @@ event_response_t macos_procmon::exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info
      */
     if (!error)
     {
-        // exec gives the program a new proc, which takes over the PID: the thread that returns here still belongs to the old one
-        addr_t process = 0;
-        if (new_pid <= 0 || !drakvuf_find_process(drakvuf, new_pid, nullptr, &process))
-            process = params->replaces_caller ? info->proc_data.base_addr : 0;
-
+        addr_t process = started_process(drakvuf, info, params->replaces_caller, &new_pid);
         if (process)
         {
             char* path = drakvuf_get_process_name(drakvuf, process, true);
