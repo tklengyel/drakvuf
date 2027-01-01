@@ -118,6 +118,7 @@
 #define MACOS_MAX_PROCESSES 0x10000
 /* Bound on the depth of a path. */
 #define MACOS_MAX_PATH_DEPTH 256
+#define MACOS_MAX_PATH_SIZE 8192
 /* PATH_MAX: the longest path, and longer than the name of a file or of a process */
 #define MACOS_MAX_STRING 1024
 /* vnode v_flag: root of its filesystem; target of a firmlink */
@@ -237,10 +238,10 @@ addr_t macos_get_current_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
  */
 /*
  * Where the walk goes instead of the vnode: the vnode a volume root is mounted on, or the firmlink
- * of a firmlink target. Returns false when the walk must stop, and *next = 0 when the vnode itself
- * is to be named.
+ * of a firmlink target. Returns false when the walk must stop, *root telling whether it is at the
+ * root, and *next = 0 when the vnode itself is to be named.
  */
-static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags, addr_t* next)
+static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags, addr_t* next, bool* root)
 {
     *next = 0;
 
@@ -249,9 +250,11 @@ static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags
         addr_t mount = 0;
         if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
             return false;
+        if ( !kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], next) )
+            return false;
         /* The root of the root volume covers nothing: the walk is over */
-        return kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], next) &&
-            *next >= MACOS_MIN_KERNEL_ADDRESS;
+        *root = *next < MACOS_MIN_KERNEL_ADDRESS;
+        return !*root;
     }
 
     addr_t link = 0;
@@ -281,44 +284,54 @@ static bool macos_prepend_vnode_name(drakvuf_t drakvuf, addr_t vnode, GString* p
     return true;
 }
 
-char* macos_get_filepath_from_vnode(drakvuf_t drakvuf, addr_t vnode)
+/*
+ * "..." stands for the beginning of a path that could not be read, or that is over the bounds. *unread
+ * is set in the first case: the same walk may go further another time.
+ */
+static char* macos_vnode_path(drakvuf_t drakvuf, addr_t vnode, bool* unread)
 {
+    bool root = false;
+    *unread = false;
     if ( !drakvuf->offsets[MACOS_VNODE_V_NAME] || !drakvuf->offsets[MACOS_VNODE_V_PARENT] )
         return NULL;
 
     GString* path = g_string_new(NULL);
 
-    for (unsigned int i = 0; vnode >= MACOS_MIN_KERNEL_ADDRESS && i < MACOS_MAX_PATH_DEPTH; i++)
+    for (unsigned int i = 0; !root && !*unread && i < MACOS_MAX_PATH_DEPTH && path->len < MACOS_MAX_PATH_SIZE; i++)
     {
         uint32_t flags = 0;
         addr_t next = 0;
 
-        if ( !kernel_read_32(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FLAG], &flags) ||
-            !macos_vnode_redirect(drakvuf, vnode, flags, &next) )
-            break;
-
-        if ( next )
-        {
+        if ( vnode < MACOS_MIN_KERNEL_ADDRESS ||
+            !kernel_read_32(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_FLAG], &flags) ||
+            !macos_vnode_redirect(drakvuf, vnode, flags, &next, &root) )
+            *unread = !root;
+        else if ( next )
             vnode = next;
-            continue;
-        }
-
-        if ( !macos_prepend_vnode_name(drakvuf, vnode, path) ||
-            !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_PARENT], &vnode) )
-            break;
+        else
+            *unread = !macos_prepend_vnode_name(drakvuf, vnode, path) ||
+                !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_PARENT], &vnode);
     }
 
-    if ( !path->len )
+    if ( !root )
+        g_string_prepend(path, "...");
+    else if ( !path->len )
         g_string_assign(path, "/");
 
     return g_string_free(path, FALSE);
+}
+
+char* macos_get_filepath_from_vnode(drakvuf_t drakvuf, addr_t vnode)
+{
+    bool unread = false;
+    return macos_vnode_path(drakvuf, vnode, &unread);
 }
 
 /*
  * The path of a process is asked for at every trap, and rebuilding it reads a dozen vnodes.
  * It is kept per proc for as long as the proc has the same PID and the same executable:
  * the proc holds a reference on that vnode, so its address cannot become another file's.
- * A directory renamed above a running executable is the one change this does not see.
+ * A running executable that is renamed, or a directory above it, is the one change this does not see.
  */
 #define MACOS_PATH_CACHE_MAX 4096
 
@@ -328,8 +341,6 @@ typedef struct
     vmi_pid_t pid;
     char* path;
 } macos_cached_path_t;
-
-static GHashTable* macos_path_cache;
 
 static void macos_cached_path_free(gpointer data)
 {
@@ -352,28 +363,32 @@ static char* macos_get_process_path(drakvuf_t drakvuf, addr_t process_base)
     if ( !macos_get_process_pid(drakvuf, process_base, &pid) )
         return NULL;
 
-    if ( !macos_path_cache )
-        macos_path_cache = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, macos_cached_path_free);
+    if ( !drakvuf->macos_path_cache )
+        drakvuf->macos_path_cache = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, macos_cached_path_free);
 
-    macos_cached_path_t* entry = (macos_cached_path_t*)g_hash_table_lookup(macos_path_cache, &process_base);
+    macos_cached_path_t* entry = (macos_cached_path_t*)g_hash_table_lookup(drakvuf->macos_path_cache, &process_base);
     if ( entry && entry->vnode == vnode && entry->pid == pid )
         return g_strdup(entry->path);
 
-    char* path = macos_get_filepath_from_vnode(drakvuf, vnode);
-    if ( !path || !path[1] )
+    bool unread = false;
+    char* path = macos_vnode_path(drakvuf, vnode, &unread);
+    if ( !path || !path[1] || !strcmp(path, "...") )
     {
         g_free(path);
         return NULL;
     }
 
-    if ( g_hash_table_size(macos_path_cache) >= MACOS_PATH_CACHE_MAX )
-        g_hash_table_remove_all(macos_path_cache);
+    if ( unread )
+        return path;
+
+    if ( g_hash_table_size(drakvuf->macos_path_cache) >= MACOS_PATH_CACHE_MAX )
+        g_hash_table_remove_all(drakvuf->macos_path_cache);
 
     entry = (macos_cached_path_t*)g_malloc0(sizeof(macos_cached_path_t));
     entry->vnode = vnode;
     entry->pid = pid;
     entry->path = g_strdup(path);
-    g_hash_table_replace(macos_path_cache, g_memdup2(&process_base, sizeof(process_base)), entry);
+    g_hash_table_replace(drakvuf->macos_path_cache, g_memdup2(&process_base, sizeof(process_base)), entry);
 
     return path;
 }

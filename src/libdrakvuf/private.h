@@ -296,6 +296,9 @@ struct drakvuf
     GHashTable* context_followed;
     vmi_event_t context_switch_event;
 
+    // the path of the executable of each process of a macOS guest
+    GHashTable* macos_path_cache;
+
     // list of processes to be ignored
     GSList* ignored_processes;
 

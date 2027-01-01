@@ -189,6 +189,10 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
     if (drakvuf->context_followed)
         g_hash_table_destroy(drakvuf->context_followed);
     drakvuf->context_followed = NULL;
+
+    if (drakvuf->macos_path_cache)
+        g_hash_table_destroy(drakvuf->macos_path_cache);
+    drakvuf->macos_path_cache = NULL;
     g_free(drakvuf->offsets);
     drakvuf->offsets = NULL;
     g_free(drakvuf->bitfields);
