@@ -167,6 +167,16 @@ static const std::map<std::string, std::set<std::string>> macos_string_arguments
 /* Port names are an index in the table of the task above a generation number: MACH_PORT_INDEX() */
 #define MACOS_MACH_PORT_INDEX(name) ((name) >> 8)
 
+/* Bounds of the returns that are waited for: the addresses, the threads, and the handlers one is in */
+#define MACOS_MAX_RETURN_TRAPS      1024
+#define MACOS_MAX_PENDING_THREADS   65536
+#define MACOS_MAX_NESTED_CALLS      8
+/* KERNEL_STACK_SIZE of x86_64 */
+#define MACOS_KERNEL_STACK_SIZE     0x4000
+
+/* The thread ends in these */
+static const std::set<std::string> macos_never_returns = { "exit", "bsdthread_terminate" };
+
 #define MACOS_MIN_KERNEL_ADDRESS 0xffffff8000000000ULL
 
 static bool ends_with(const std::string& s, const char* suffix)
@@ -276,33 +286,98 @@ std::vector<macos_syscall_arg> macos_syscalls::get_arguments(json_object* json, 
  * so every return goes through as few addresses. One breakpoint stays on each for good, and
  * what a thread is waiting the return of is remembered per thread: setting and removing a
  * breakpoint for each call costs more than the two traps of the call itself.
- * A handler that never returns there (exit, a call resumed through a continuation) leaves an
- * entry that the next call of the thread replaces.
+ * A handler that calls another one (execve() is a call of __mac_execve()) waits for it: the calls
+ * of a thread are a stack. A call that waits may give its kernel stack away and be resumed
+ * through a continuation: it ends in continued_cb() and not here.
  */
 event_response_t macos_syscalls::sysret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto plugin = static_cast<macos_syscalls*>(info->trap->data);
     uint64_t thread = ((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid;
 
-    auto call = plugin->pending.find(thread);
-    if (call == plugin->pending.end() || call->second.rsp != info->regs->rsp)
+    auto thread_calls = plugin->pending.find(thread);
+    if (thread_calls == plugin->pending.end())
+        return VMI_EVENT_RESPONSE_NONE;
+
+    // A call that waits may be resumed on another stack and pass here for another reason: its entry stays
+    auto& calls = thread_calls->second;
+    auto is_returning = [&](const macos_pending_call& call)
+    {
+        return call.rsp == info->regs->rsp && call.return_address == info->trap->breakpoint.addr;
+    };
+    auto outermost = std::find_if(calls.begin(), calls.end(), is_returning);
+    if (outermost == calls.end())
         return VMI_EVENT_RESPONSE_NONE;
 
     // The handler returns an errno; the system call's own result goes through *retval.
     // The event is named after the system call, not after the place it returns to.
     const char* trap_name = info->trap->name;
-    info->trap->name = call->second.name;
-    plugin->print_sysret(drakvuf, info, call->second.num);
+    for (auto call = calls.rbegin(); call != std::make_reverse_iterator(outermost); call++)
+    {
+        // What was entered deeper in the stack and is still there did not return
+        if (!is_returning(*call))
+            continue;
+        info->trap->name = call->name;
+        plugin->print_sysret(drakvuf, info, call->num);
+    }
     info->trap->name = trap_name;
+    calls.erase(outermost, calls.end());
 
-    plugin->pending.erase(call);
+    if (calls.empty())
+        plugin->pending.erase(thread_calls);
     return VMI_EVENT_RESPONSE_NONE;
+}
+
+/*
+ * void unix_syscall_return(int error), void thread_syscall_return(kern_return_t ret): what a BSD
+ * system call and a Mach trap resumed through a continuation end with, on a stack that is not the
+ * one they began on. They go back to user mode from there.
+ */
+event_response_t macos_syscalls::continued_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    auto thread_calls = this->pending.find(((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid);
+    if (thread_calls == this->pending.end())
+        return VMI_EVENT_RESPONSE_NONE;
+
+    bool mach = libhook::GetTrapParams<macos_syscall_data>(info)->mach;
+    auto& calls = thread_calls->second;
+
+    // The result is the argument here
+    x86_registers_t regs = *info->regs;
+    regs.rax = regs.rdi & 0xffffffff;
+    auto event_regs = info->regs;
+    const char* trap_name = info->trap->name;
+    info->regs = &regs;
+    for (; !calls.empty(); calls.pop_back())
+    {
+        if (calls.back().mach != mach)
+            continue;
+        info->trap->name = calls.back().name;
+        this->print_sysret(drakvuf, info, calls.back().num);
+    }
+    info->trap->name = trap_name;
+    info->regs = event_regs;
+
+    this->pending.erase(thread_calls);
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+/*
+ * Whether a handler ends by jumping to another one, which then returns for both: fcntl() to
+ * sys_fcntl_nocancel(), execve() to __mac_execve(). The stack tells nothing, the names do.
+ */
+static bool continues_as(const char* outer, const char* inner)
+{
+    return strcmp(outer, inner) && strstr(inner, outer);
 }
 
 bool macos_syscalls::watch_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t return_address)
 {
     if (this->return_traps.count(return_address))
         return true;
+
+    if (this->return_traps.size() >= MACOS_MAX_RETURN_TRAPS)
+        return false;
 
     auto trap = static_cast<drakvuf_trap_t*>(g_malloc0(sizeof(drakvuf_trap_t)));
     trap->type = BREAKPOINT;
@@ -325,6 +400,53 @@ bool macos_syscalls::watch_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, 
     PRINT_DEBUG("[SYSCALLS] Returns through 0x%" PRIx64 " are now watched\n", return_address);
     this->return_traps.emplace(return_address, trap);
     return true;
+}
+
+/*
+ * Whether the handler is not called by the thread but by the continuation of the same call, which
+ * begins it again once the wait is over: wait4_nocancel(), from wait1continue(). It then ends in
+ * continued_cb(), and so do the calls it was made by.
+ */
+bool macos_syscalls::is_resumed(drakvuf_trap_info_t* info, addr_t return_address)
+{
+    auto thread_calls = this->pending.find(((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid);
+    if (thread_calls == this->pending.end() || thread_calls->second.empty())
+        return false;
+
+    const auto& calls = thread_calls->second;
+    return !strcmp(calls.back().name, info->trap->name) &&
+        std::none_of(calls.begin(), calls.end(), [&](const macos_pending_call& call)
+    {
+        return call.return_address == return_address;
+    });
+}
+
+/* Adds the call to those its thread is in, and forgets the ones that are over without a return having been seen */
+void macos_syscalls::expect_return(drakvuf_trap_info_t* info, const macos_syscall_data* params, addr_t return_address)
+{
+    uint64_t thread = ((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid;
+    addr_t rsp = info->regs->rsp + sizeof(addr_t);
+    const char* name = info->trap->name;
+
+    // A thread that was ended in a call leaves its entry behind, and its number is not used again
+    if (this->pending.size() >= MACOS_MAX_PENDING_THREADS)
+        this->pending.clear();
+
+    /*
+     * The calls this one is made by are above it on the same stack, and were made from other
+     * places. Only a handler that ends by jumping to this one shares both with it.
+     */
+    auto& calls = this->pending[thread];
+    calls.erase(std::remove_if(calls.begin(), calls.end(), [&](const macos_pending_call& call)
+    {
+        if (call.rsp == rsp && call.return_address == return_address)
+            return !continues_as(call.name, name);
+        return call.rsp <= rsp || call.rsp - rsp >= MACOS_KERNEL_STACK_SIZE || call.return_address == return_address;
+    }), calls.end());
+
+    if (calls.size() >= MACOS_MAX_NESTED_CALLS)
+        calls.erase(calls.begin());
+    calls.push_back({ params->num, params->mach, rsp, return_address, name });
 }
 
 macos_syscalls::~macos_syscalls()
@@ -925,16 +1047,20 @@ event_response_t macos_syscalls::syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info
         this->fmt_args
     );
 
-    if (this->disable_sysret)
+    // Without its thread a return cannot be told from another one's
+    if (this->disable_sysret || !info->proc_data.tid)
         return VMI_EVENT_RESPONSE_NONE;
+
+    if (macos_never_returns.count(info->trap->name))
+    {
+        this->pending.erase(((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid);
+        return VMI_EVENT_RESPONSE_NONE;
+    }
 
     // Where the handler returns: the address its caller pushed, found at the top of the stack on entry
     addr_t return_address = drakvuf_get_function_return_address(drakvuf, info);
-    if (return_address && this->watch_return(drakvuf, info, return_address))
-    {
-        uint64_t thread = ((uint64_t)info->proc_data.pid << 32) | info->proc_data.tid;
-        this->pending[thread] = { params->num, info->regs->rsp + sizeof(addr_t), info->trap->name };
-    }
+    if (return_address && !this->is_resumed(info, return_address) && this->watch_return(drakvuf, info, return_address))
+        this->expect_return(info, params, return_address);
 
     return VMI_EVENT_RESPONSE_NONE;
 }
@@ -1076,6 +1202,22 @@ macos_syscalls::macos_syscalls(drakvuf_t drakvuf, const syscalls_config* config,
 
     if (!this->trap_table_entries(drakvuf, true))
         PRINT_DEBUG("[SYSCALLS] Failed to set breakpoints on some Mach traps.\n");
+
+    if (!this->disable_sysret && !this->hooks.empty())
+    {
+        for (int mach = 0; mach < 2; mach++)
+        {
+            const char* name = mach ? "thread_syscall_return" : "unix_syscall_return";
+            auto hook = createSyscallHook<macos_syscall_data>(name, &macos_syscalls::continued_cb, name);
+            if (!hook)
+            {
+                fprintf(stderr, "[SYSCALLS] Failed to hook %s: the returns of the calls that wait will be missing or wrong\n", name);
+                continue;
+            }
+            libhook::GetTrapParams<macos_syscall_data>(hook->trap_)->mach = mach;
+            this->continuation_hooks.push_back(std::move(hook));
+        }
+    }
 
     // What is needed to make sense of the Mach messages, when mach_msg2_trap is traced
     for (const auto& hook : this->hooks)

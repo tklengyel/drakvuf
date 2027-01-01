@@ -138,8 +138,10 @@ struct macos_syscall_data : PluginResult
 struct macos_pending_call
 {
     uint16_t num;
-    addr_t rsp;         // the stack pointer once the handler has returned
-    const char* name;   // of the handler, owned by its hook
+    bool mach;
+    addr_t rsp;             // the stack pointer once the handler has returned
+    addr_t return_address;
+    const char* name;       // of the handler, owned by its hook
 };
 
 /*
@@ -151,9 +153,11 @@ class macos_syscalls : public syscalls_base
 {
 public:
     std::unordered_map<uint64_t, std::unique_ptr<libhook::SyscallHook>> hooks;
-    // Returns: one permanent trap per return address, and the call each thread is in
+    // Returns: one permanent trap per return address, and the calls each thread is in
     std::unordered_map<addr_t, drakvuf_trap_t*> return_traps;
-    std::unordered_map<uint64_t, macos_pending_call> pending;
+    std::unordered_map<uint64_t, std::vector<macos_pending_call>> pending;
+    // The functions that end a call resumed through a continuation
+    std::vector<std::unique_ptr<libhook::SyscallHook>> continuation_hooks;
 
     // Symbols of the kernel's __TEXT by address in the guest, while the tables are read
     std::unordered_map<addr_t, std::string> text_symbols;
@@ -187,6 +191,9 @@ public:
     // Callbacks
     event_response_t syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     static event_response_t sysret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    event_response_t continued_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    bool is_resumed(drakvuf_trap_info_t* info, addr_t return_address);
+    void expect_return(drakvuf_trap_info_t* info, const macos_syscall_data* params, addr_t return_address);
     bool watch_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t return_address);
 
     macos_syscalls(drakvuf_t drakvuf, const syscalls_config* config, output_format_t output);
