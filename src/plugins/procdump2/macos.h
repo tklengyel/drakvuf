@@ -179,8 +179,9 @@ private:
     macos_bitfield entry_is_sub_map;
 
     bool find_bitfield(json_object* types, const char* structure, const char* member, addr_t base, int depth, macos_bitfield* field);
-    std::vector<macos_memory_run> memory_runs(vmi_instance_t vmi, addr_t process_base, addr_t dtb);
-    void add_present_runs(vmi_instance_t vmi, addr_t dtb, addr_t start, addr_t end, uint32_t protection, std::vector<macos_memory_run>& runs);
+    std::vector<macos_memory_run> memory_runs(vmi_instance_t vmi, addr_t process_base, addr_t dtb, bool* truncated);
+    void add_present_runs(vmi_instance_t vmi, addr_t dtb, addr_t start, addr_t end, uint32_t protection, std::vector<macos_memory_run>& runs,
+        uint32_t& lookups);
     void dump_process(addr_t process_base, bool on_exit);
     void print_result(addr_t process_base, const proc_data_t& data, bool on_exit, uint64_t idx, uint64_t size, const char* status);
 

@@ -102,6 +102,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sys/stat.h>
@@ -148,10 +149,13 @@ struct macho_segment_command_64
     uint32_t flags;
 };
 
-/* Bounds: entries of a map, runs of a dump, and the size of a dump (what is in memory of one process) */
+/* Bounds: entries of a map, page tables read and runs of a dump, and its size (what is in memory of one process) */
 #define MACOS_MAX_MAP_ENTRIES   0x100000
+#define MACOS_MAX_LOOKUPS       0x40000
 #define MACOS_MAX_RUNS          0x40000
 #define MACOS_MAX_DUMP_SIZE     (4ULL << 30)
+/* The addresses of a process stop here: the ones above are not canonical, or belong to the kernel */
+#define MACOS_USER_END          (1ULL << 47)
 
 /* x86_64 paging: an entry maps something when bit 0 is set, and is a large page when bit 7 is */
 #define PTE_PRESENT     0x1ULL
@@ -160,7 +164,7 @@ struct macho_segment_command_64
 #define SIZE_4KB        (1ULL << 12)
 #define SIZE_2MB        (1ULL << 21)
 #define SIZE_1GB        (1ULL << 30)
-#define SIZE_512GB      (1ULL << 39)
+#define PTES_PER_TABLE  512
 
 static void process_visitor(drakvuf_t drakvuf, addr_t process, void* ctx)
 {
@@ -203,59 +207,76 @@ bool macos_procdump::find_bitfield(json_object* types, const char* structure, co
     return false;
 }
 
+static void add_run(std::vector<macos_memory_run>& runs, addr_t start, uint64_t size, uint32_t protection)
+{
+    if (!runs.empty() && runs.back().start + runs.back().size == start && runs.back().protection == protection)
+        runs.back().size += size;
+    else
+        runs.push_back({ start, size, protection });
+}
+
 /*
  * The pages of [start, end) that are in memory, as runs. The page tables are walked by hand so
  * that a table that is absent skips all it would map: a region can reserve gigabytes and use
- * a few pages of them.
+ * a few pages of them. The guest is stopped meanwhile and chooses the region and the tables, so
+ * the walks of a dump are counted: each goes to the end of a last table, or of the region.
  */
 void macos_procdump::add_present_runs(vmi_instance_t vmi, addr_t dtb, addr_t start, addr_t end, uint32_t protection,
-    std::vector<macos_memory_run>& runs)
+    std::vector<macos_memory_run>& runs, uint32_t& lookups)
 {
     addr_t va = start & ~(SIZE_4KB - 1);
+    end = (std::min<addr_t>(end, MACOS_USER_END) + SIZE_4KB - 1) & ~(SIZE_4KB - 1);
 
-    while (va < end && runs.size() < MACOS_MAX_RUNS)
+    while (va < end && runs.size() < MACOS_MAX_RUNS && lookups < MACOS_MAX_LOOKUPS)
     {
+        lookups++;
         uint64_t entry = 0;
-        uint64_t span = SIZE_512GB;
-        bool present = false;
         addr_t table = dtb & PTE_FRAME;
+        bool present = true;
 
-        // PML4, PDPT, PD, PT: 9 bits of the address each, from bit 39 down
-        for (int shift = 39; shift >= 12; shift -= 9)
+        // PML4, PDPT, PD: 9 bits of the address each, from bit 39 down
+        int shift = 39;
+        for (; shift > 12; shift -= 9)
         {
-            span = 1ULL << shift;
-            if (VMI_FAILURE == vmi_read_pa(vmi, table + ((va >> shift) & 0x1ff) * 8, sizeof(entry), &entry, nullptr) || !(entry & PTE_PRESENT))
+            present = VMI_SUCCESS == vmi_read_pa(vmi, table + ((va >> shift) & 0x1ff) * 8, sizeof(entry), &entry, nullptr) && (entry & PTE_PRESENT);
+            if (!present || (shift < 39 && (entry & PTE_LARGE)))
                 break;
-            if (shift == 12 || ((shift == 21 || shift == 30) && (entry & PTE_LARGE)))
-            {
-                present = true;
-                break;
-            }
             table = entry & PTE_FRAME;
         }
 
-        addr_t next = (va & ~(span - 1)) + span;
-        if (next > end || next <= va)
-            next = end;
+        // What the entry maps, or the last table
+        uint64_t span = shift > 12 ? 1ULL << shift : SIZE_2MB;
+        addr_t next = std::min<addr_t>((va & ~(span - 1)) + span, end);
 
-        if (present)
+        if (shift > 12)
         {
-            if (!runs.empty() && runs.back().start + runs.back().size == va && runs.back().protection == protection)
-                runs.back().size += next - va;
-            else
-                runs.push_back({ va, next - va, protection });
+            if (present)
+                add_run(runs, va, next - va, protection);
+            va = next;
+            continue;
         }
 
-        va = next;
+        uint64_t entries[PTES_PER_TABLE];
+        if (VMI_FAILURE == vmi_read_pa(vmi, table, sizeof(entries), entries, nullptr))
+            memset(entries, 0, sizeof(entries));
+        for (; va < next; va += SIZE_4KB)
+        {
+            if (entries[(va >> 12) & 0x1ff] & PTE_PRESENT)
+                add_run(runs, va, SIZE_4KB, protection);
+        }
     }
 }
 
-/* task->map->hdr.links is the head of a circular list of vm_map_entry, each [links.start, links.end) */
-std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, addr_t process_base, addr_t dtb)
+/*
+ * task->map->hdr.links is the head of a circular list of vm_map_entry, each [links.start, links.end).
+ * *truncated is set when its end was not reached: a bound was met, or an entry could not be read.
+ */
+std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, addr_t process_base, addr_t dtb, bool* truncated)
 {
     std::vector<macos_memory_run> runs;
     addr_t map = 0;
     uint32_t nentries = 0;
+    uint32_t lookups = 0;
 
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -267,9 +288,12 @@ std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, ad
     if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &map) || !map)
         return runs;
 
+    // Until the whole list has been gone through
+    *truncated = true;
+
     addr_t head = map + this->vm_map_hdr + this->vm_map_header_links;
     ctx.addr = map + this->vm_map_hdr + this->vm_map_header_nentries;
-    if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &nentries) || nentries > MACOS_MAX_MAP_ENTRIES)
+    if (VMI_FAILURE == vmi_read_32(vmi, &ctx, &nentries))
         return runs;
 
     addr_t entry = 0;
@@ -277,7 +301,9 @@ std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, ad
     if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &entry))
         return runs;
 
-    for (uint32_t i = 0; i < nentries && entry && entry != head; i++)
+    const uint32_t most = std::min<uint32_t>(nentries, MACOS_MAX_MAP_ENTRIES);
+    uint32_t seen = 0;
+    for (; seen < most && entry && entry != head && lookups < MACOS_MAX_LOOKUPS && runs.size() < MACOS_MAX_RUNS; seen++)
     {
         uint64_t start = 0;
         uint64_t end = 0;
@@ -305,13 +331,14 @@ std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, ad
 
         // A region with no access rights holds nothing (the null page, guard pages)
         if (protection && !sub_map && end > start)
-            this->add_present_runs(vmi, dtb, start, end, protection, runs);
+            this->add_present_runs(vmi, dtb, start, end, protection, runs, lookups);
 
         ctx.addr = entry + this->vm_map_links_next;
         if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &entry))
             break;
     }
 
+    *truncated = seen < nentries || lookups >= MACOS_MAX_LOOKUPS || runs.size() >= MACOS_MAX_RUNS;
     return runs;
 }
 
@@ -342,14 +369,22 @@ void macos_procdump::print_result(addr_t process_base, const proc_data_t& data, 
     );
 }
 
-/* Keep the dump within bounds: the last runs are dropped */
-static void keep_within_bounds(std::vector<macos_memory_run>& runs)
+/* Keep the dump within bounds: what is above is dropped. Returns whether something was. */
+static bool keep_within_bounds(std::vector<macos_memory_run>& runs)
 {
-    uint64_t total = 0;
+    bool dropped = false;
+    uint64_t left = MACOS_MAX_DUMP_SIZE;
     size_t kept = 0;
-    while (kept < runs.size() && total + runs[kept].size <= MACOS_MAX_DUMP_SIZE)
-        total += runs[kept++].size;
+    for (; kept < runs.size() && left; kept++)
+    {
+        dropped = runs[kept].size > left;
+        runs[kept].size = std::min(runs[kept].size, left);
+        left -= runs[kept].size;
+    }
+
+    dropped = dropped || kept < runs.size();
     runs.resize(kept);
+    return dropped;
 }
 
 /* Header and load commands, padded to a page so that every segment is page-aligned in the file */
@@ -387,7 +422,7 @@ static std::vector<uint8_t> core_head(const std::vector<macos_memory_run>& runs)
     return head;
 }
 
-/* The pages of every run, in order; a page that went away since the runs were listed is written as zeroes */
+/* The pages of every run, in order; a page that cannot be read is written as zeroes */
 static bool write_runs(vmi_instance_t vmi, addr_t dtb, const std::vector<macos_memory_run>& runs, procdump2_ns::ProcdumpWriter& writer)
 {
     uint8_t page[SIZE_4KB];
@@ -412,10 +447,11 @@ static bool write_runs(vmi_instance_t vmi, addr_t dtb, const std::vector<macos_m
 }
 
 /* The process as a Mach-O core file: nullptr when it is written, otherwise what went wrong */
-static const char* write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_memory_run> runs,
+static const char* write_core(vmi_instance_t vmi, addr_t dtb, const std::vector<macos_memory_run>& runs,
     const std::string& path, dump_compression_t compression, uint64_t* dump_size)
 {
-    keep_within_bounds(runs);
+    if (runs.empty())
+        return "Failed to read process memory";
 
     std::unique_ptr<procdump2_ns::ProcdumpWriter> writer;
     try
@@ -429,7 +465,7 @@ static const char* write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_
         return "Failed to create the dump file";
     }
 
-    if (runs.empty() || !writer)
+    if (!writer)
         return "Failed to read process memory";
 
     std::vector<uint8_t> head = core_head(runs);
@@ -437,11 +473,18 @@ static const char* write_core(vmi_instance_t vmi, addr_t dtb, std::vector<macos_
 
     ok = writer->finish() && ok;
     *dump_size = writer->data_size();
-    return ok ? nullptr : "Failed to read process memory";
+    if (ok)
+        return nullptr;
+
+    // A full disk, for instance: half a dump is of no use and takes the room of the next ones
+    writer.reset();
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    return "Failed to read process memory";
 }
 
 static void write_metadata(const std::filesystem::path& path, const proc_data_t& data, uint64_t dump_size,
-    dump_compression_t compression, const std::string& data_file_name, uint64_t idx)
+    dump_compression_t compression, const std::string& data_file_name, uint64_t idx, const char* status)
 {
     umask(S_IWGRP | S_IWOTH);
     FILE* fp = fopen(path.c_str(), "w");
@@ -456,7 +499,7 @@ static void write_metadata(const std::filesystem::path& path, const proc_data_t&
     json_object_object_add(jobj, "TargetPID", json_object_new_int(data.pid));
     json_object_object_add(jobj, "TargetName", json_object_new_string(data.name ? data.name : ""));
     json_object_object_add(jobj, "Compression", json_object_new_string(dump_compression_name(compression)));
-    json_object_object_add(jobj, "Status", json_object_new_string("Success"));
+    json_object_object_add(jobj, "Status", json_object_new_string(status));
     json_object_object_add(jobj, "DataFileName", json_object_new_string(data_file_name.data()));
     json_object_object_add(jobj, "SequenceNumber", json_object_new_int(idx));
     fprintf(fp, "%s\n", json_object_get_string(jobj));
@@ -492,22 +535,27 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     uint64_t idx = procdumps_count++;
     std::string data_file_name = "procdump."s + std::to_string(idx);
     uint64_t dump_size = 0;
+    bool truncated = false;
     const char* failure = "Failed to read process memory";
 
     if (drakvuf_get_process_dtb(drakvuf, process_base, &dtb))
     {
         auto vmi = vmi_lock_guard(drakvuf);
-        failure = write_core(vmi, dtb, this->memory_runs(vmi, process_base, dtb), (procdump_dir / data_file_name).string(),
-                dump_compression, &dump_size);
+
+        auto runs = this->memory_runs(vmi, process_base, dtb, &truncated);
+        truncated = keep_within_bounds(runs) || truncated;
+        failure = write_core(vmi, dtb, runs, (procdump_dir / data_file_name).string(), dump_compression, &dump_size);
     }
+
+    const char* status = failure ? failure : (truncated ? "Truncated" : "Success");
 
     if (!failure)
     {
-        write_metadata(procdump_dir / (data_file_name + ".metadata"s), data, dump_size, dump_compression, data_file_name, idx);
+        write_metadata(procdump_dir / (data_file_name + ".metadata"s), data, dump_size, dump_compression, data_file_name, idx, status);
         this->finished.insert(data.pid);
     }
 
-    this->print_result(process_base, data, on_exit, idx, dump_size, failure ? failure : "Success");
+    this->print_result(process_base, data, on_exit, idx, dump_size, status);
     g_free(const_cast<char*>(data.name));
 }
 
