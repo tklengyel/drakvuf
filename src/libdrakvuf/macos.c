@@ -128,6 +128,7 @@
 #define MACOS_ARG_MAX (1024 * 1024)
 /* Bounds on what is read of a Mach-O image */
 #define MACOS_MAX_IMAGES 8192
+#define MACOS_MAX_NAMESAKES 8
 #define MACOS_MAX_LOAD_COMMANDS_SIZE 0x10000
 #define MACOS_MAX_EXPORT_TRIE_SIZE (16 * 1024 * 1024)
 
@@ -959,7 +960,8 @@ addr_t macos_exportsym_to_va(drakvuf_t drakvuf, addr_t process_addr, const char*
     bool by_path = module_base != NULL;
     addr_t va = 0;
 
-    for (uint32_t i = 0; i < count && !va; i++)
+    unsigned int matches = 0;
+    for (uint32_t i = 0; i < count && !va && matches < MACOS_MAX_NAMESAKES; i++)
     {
         uint64_t image[3] = { 0 };
         if ( sizeof(image) != user_read(drakvuf, dtb, array + i * sizeof(image), sizeof(image), (uint8_t*)image) || !image[0] || !image[1] )
@@ -978,6 +980,8 @@ addr_t macos_exportsym_to_va(drakvuf_t drakvuf, addr_t process_addr, const char*
         const char* base = strrchr(path, '/');
         if ( !strcmp(by_path ? path : (base ? base + 1 : path), module) )
         {
+            // A process names its images as it likes, and each has megabytes of exports to go through
+            matches++;
             va = macho_export_to_va(drakvuf, dtb, image[0], mangled);
             if ( !va )
                 va = macho_export_to_va(drakvuf, dtb, image[0], sym);
