@@ -144,7 +144,7 @@ struct macos_file_field
  *   vn_rename                          a file is renamed
  *   vnode_setattr                      mode, owner, size or dates are changed
  *   VNOP_LINK, VNOP_SYMLINK,
- *   VNOP_READLINK                      hard and symbolic links
+ *   mac_vnode_check_readlink           hard and symbolic links
  *   VNOP_CLONEFILE, VNOP_EXCHANGE      a file is cloned, two files are swapped
  */
 class macos_filetracer : public pluginex

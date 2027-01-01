@@ -112,6 +112,9 @@
 /* Bound on the length of one component of a path (NAME_MAX is 255) */
 #define MACOS_MAX_COMPONENT 1024
 
+/* <sys/file_internal.h>: the read is at the offset of the uio */
+#define MACOS_FOF_OFFSET 0x1
+
 /* <sys/fcntl.h>: how a file is opened */
 static const std::pair<uint32_t, const char*> macos_open_flags[] =
 {
@@ -402,8 +405,8 @@ event_response_t macos_filetracer::read_cb(drakvuf_t drakvuf, drakvuf_trap_info_
 
     What read() and its variants call for a file, through the file's table of operations
     (VNOP_READ is inlined in its callers and never runs as a function). fp->fp_glob->fg_data
-    is the vnode. A read at the current position has an offset of -1 here: the position is
-    fp->fp_glob->fg_offset.
+    is the vnode. Without FOF_OFFSET in flags the read is at the current position, fp->fp_glob->fg_offset,
+    and the offset of the uio means nothing.
     */
     PRINT_DEBUG("[FILETRACER] Callback: %s\n", info->trap->name);
 
@@ -414,7 +417,7 @@ event_response_t macos_filetracer::read_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     uint64_t count = 0;
     this->read_kernel(drakvuf, info, uio + this->uio_uio_offset, &offset, sizeof(offset));
     this->read_kernel(drakvuf, info, uio + this->uio_uio_resid, &count, sizeof(count));
-    if (offset == -1 && glob)
+    if (!(drakvuf_get_function_argument(drakvuf, info, 3) & MACOS_FOF_OFFSET) && glob)
         this->read_kernel(drakvuf, info, glob + this->fileglob_fg_offset, &offset, sizeof(offset));
 
     this->print_info(drakvuf, info, this->vnode_path(drakvuf, vnode),
@@ -553,11 +556,13 @@ event_response_t macos_filetracer::symlink_cb(drakvuf_t drakvuf, drakvuf_trap_in
 event_response_t macos_filetracer::readlink_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
-    errno_t VNOP_READLINK(vnode_t vp, struct uio *uio, vfs_context_t ctx)
+    int mac_vnode_check_readlink(vfs_context_t ctx, struct vnode *vp)
+
+    The check before a link is read, by readlink() or to follow it: VNOP_READLINK is inlined in its callers.
     */
     PRINT_DEBUG("[FILETRACER] Callback: %s\n", info->trap->name);
 
-    this->print_info(drakvuf, info, this->vnode_path(drakvuf, drakvuf_get_function_argument(drakvuf, info, 1)));
+    this->print_info(drakvuf, info, this->vnode_path(drakvuf, drakvuf_get_function_argument(drakvuf, info, 2)));
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -649,7 +654,7 @@ macos_filetracer::macos_filetracer(drakvuf_t drakvuf, output_format_t output)
         { &this->setattr_hook, "vnode_setattr", &macos_filetracer::setattr_cb },
         { &this->link_hook, "VNOP_LINK", &macos_filetracer::link_cb },
         { &this->symlink_hook, "VNOP_SYMLINK", &macos_filetracer::symlink_cb },
-        { &this->readlink_hook, "VNOP_READLINK", &macos_filetracer::readlink_cb },
+        { &this->readlink_hook, "mac_vnode_check_readlink", &macos_filetracer::readlink_cb },
         { &this->clonefile_hook, "VNOP_CLONEFILE", &macos_filetracer::clonefile_cb },
         { &this->exchange_hook, "VNOP_EXCHANGE", &macos_filetracer::exchange_cb },
     };
