@@ -182,7 +182,7 @@ event_response_t macos_rebootmon::halt_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     /*
     void halt_all_cpus(boolean_t reboot)
     */
-    bool restart = drakvuf_get_function_argument(drakvuf, info, 1);
+    bool restart = (uint32_t)drakvuf_get_function_argument(drakvuf, info, 1);
 
     fmt::print(this->m_output_format, "rebootmon", drakvuf, info,
         keyval("Cmd", fmt::Rstr(restart ? "restart" : "power_off")));

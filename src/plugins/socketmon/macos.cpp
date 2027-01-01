@@ -121,8 +121,8 @@
 #define MACOS_IPPROTO_TCP 6
 #define MACOS_IPPROTO_UDP 17
 
-/* The largest socket address, sizeof(struct sockaddr_storage) */
-#define MACOS_SOCKADDR_MAX 128
+/* The largest socket address: sa_len is a byte, and a local path may be longer than sun_path */
+#define MACOS_SOCKADDR_MAX 256
 
 /* DNS and multicast DNS */
 #define MACOS_PORT_DNS  53
