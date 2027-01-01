@@ -108,6 +108,12 @@
 #include "plugins/output_format.h"
 #include "macos.h"
 
+/* <sys/ptrace.h> */
+#define MACOS_PT_TRACE_ME 0
+#define MACOS_PT_SIGEXC 12
+#define MACOS_PT_FORCEQUOTA 30
+#define MACOS_PT_DENY_ATTACH 31
+
 /* <sys/ptrace.h> of xnu */
 static const char* macos_ptrace_request(int request)
 {
@@ -157,7 +163,6 @@ void macos_ptracemon::print_info(drakvuf_t drakvuf, drakvuf_trap_info_t* info, c
     std::string target_name;
     addr_t target = 0;
 
-    // PT_TRACE_ME and PT_DENY_ATTACH are about the caller itself and give no PID
     if (pid > 0 && drakvuf_find_process(drakvuf, pid, nullptr, &target))
     {
         char* name = drakvuf_get_process_name(drakvuf, target, true);
@@ -192,7 +197,11 @@ event_response_t macos_ptracemon::ptrace_cb(drakvuf_t drakvuf, drakvuf_trap_info
             return VMI_EVENT_RESPONSE_NONE;
     }
 
-    this->print_info(drakvuf, info, macos_ptrace_request((int)args[0]), (int)args[1]);
+    // These are about the caller itself: the kernel does not look at the PID
+    int request = (int)args[0];
+    bool about_caller = request == MACOS_PT_TRACE_ME || request == MACOS_PT_SIGEXC ||
+        request == MACOS_PT_FORCEQUOTA || request == MACOS_PT_DENY_ATTACH;
+    this->print_info(drakvuf, info, macos_ptrace_request(request), about_caller ? 0 : (int)args[1]);
     return VMI_EVENT_RESPONSE_NONE;
 }
 

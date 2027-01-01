@@ -427,7 +427,10 @@ event_response_t macos_socketmon::send_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     uint16_t protocol = 0;
     uint16_t port = 0;
 
-    this->read_kernel(drakvuf, info, socket + this->socket_so_protocol, &protocol, sizeof(protocol));
+    // The protocol is a number of the family: 17 is UDP in the two of IP only
+    int family = this->socket_family(drakvuf, info, socket);
+    if (family == MACOS_AF_INET || family == MACOS_AF_INET6)
+        this->read_kernel(drakvuf, info, socket + this->socket_so_protocol, &protocol, sizeof(protocol));
 
     if (!addr)
     {
