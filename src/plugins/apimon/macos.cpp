@@ -102,6 +102,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -113,6 +114,9 @@
 
 /* How many processes are tried to find a function and set its breakpoint */
 #define MACOS_APIMON_MAX_PROCESSES 64
+
+/* The calls whose return is waited for: above that, a call is reported without its result */
+#define MACOS_APIMON_MAX_PENDING 4096
 
 static void process_visitor(drakvuf_t drakvuf, addr_t process, void* ctx)
 {
@@ -146,16 +150,74 @@ void macos_apimon::print_call(drakvuf_trap_info_t* info, const macos_api_hook* h
 event_response_t macos_apimon::return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     auto params = libhook::GetTrapParams<macos_api_result>(info);
-    if (!params->verifyResultCallParams(drakvuf, info))
+    // The same place is returned to from other depths of the stack when a function calls itself
+    if (!params->verifyResultCallParams(drakvuf, info) || info->regs->rsp != params->stack)
         return VMI_EVENT_RESPONSE_NONE;
 
     uint64_t return_value = info->regs->rax;
     this->print_call(info, params->hook, params->arguments, info->regs->rip, &return_value);
 
-    auto hookID = make_hook_id(info, params->target_rsp);
-    this->ret_hooks.erase(hookID);
+    auto id = params->id;
+    this->ret_hooks.erase(id);
 
     return VMI_EVENT_RESPONSE_NONE;
+}
+
+event_response_t macos_apimon::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    /* void proc_exit(proc_t p): the calls its threads were ended in do not return, and are reported without a result */
+    vmi_pid_t pid = -1;
+    addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
+    if (!drakvuf_get_process_pid(drakvuf, process, &pid) || pid < 0)
+        return VMI_EVENT_RESPONSE_NONE;
+
+    // The identifier of a hook begins with the PID: see make_hook_id()
+    auto first = this->ret_hooks.lower_bound({ (uint64_t)pid << 32, 0 });
+    auto last = this->ret_hooks.lower_bound({ ((uint64_t)pid + 1) << 32, 0 });
+    while (first != last)
+    {
+        // exec() gives the PID to another proc
+        auto call = first++;
+        if (libhook::GetTrapParams<macos_api_result>(call->second->trap_)->process == process)
+            this->drop_call(info, call);
+    }
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+void macos_apimon::drop_call(drakvuf_trap_info_t* info, pending_calls::iterator call)
+{
+    auto params = libhook::GetTrapParams<macos_api_result>(call->second->trap_);
+    const proc_data_t current = info->proc_data;
+    info->proc_data.name = params->process_name.c_str();
+    info->proc_data.tid = (uint32_t)call->first.first;
+    this->print_call(info, params->hook, params->arguments, params->called_from, nullptr);
+    info->proc_data = current;
+    this->ret_hooks.erase(call);
+}
+
+bool macos_apimon::find_place(drakvuf_trap_info_t* info, const macos_api_hook* hook, addr_t stack, addr_t called_from, std::pair<uint64_t, addr_t>& id)
+{
+    /*
+     * A function that ends by jumping to another one leaves it its place in the stack: the low bits tell
+     * them apart. Any other call that began there was left without a return, by longjmp() or an exception.
+     */
+    id = make_hook_id(info, stack & ~7ULL);
+    bool found = false;
+    for (addr_t place = id.second; place < (stack & ~7ULL) + 8; place++)
+    {
+        auto call = this->ret_hooks.find({ id.first, place });
+        if (call != this->ret_hooks.end())
+        {
+            auto params = libhook::GetTrapParams<macos_api_result>(call->second->trap_);
+            if (params->called_from == called_from && params->hook != hook)
+                continue;
+            this->drop_call(info, call);
+        }
+        if (!found)
+            id.second = place;
+        found = true;
+    }
+    return found;
 }
 
 event_response_t macos_apimon::call_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -175,8 +237,17 @@ event_response_t macos_apimon::call_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* i
 
     addr_t called_from = drakvuf_get_function_return_address(drakvuf, info);
 
+    if (plugin->ret_hooks.size() >= MACOS_APIMON_MAX_PENDING && !plugin->told_full)
+    {
+        fprintf(stderr, "[APIMON] %d calls have not returned: the next ones are reported without their result\n", MACOS_APIMON_MAX_PENDING);
+        plugin->told_full = true;
+    }
+
     // The call is reported when it returns, with its result, unless the hooks file says it has none
-    if (!hook->entry.no_retval && called_from)
+    const addr_t stack = info->regs->rsp + sizeof(addr_t);
+    std::pair<uint64_t, addr_t> id;
+    if (!hook->entry.no_retval && called_from && plugin->ret_hooks.size() < MACOS_APIMON_MAX_PENDING &&
+        plugin->find_place(info, hook, stack, called_from, id))
     {
         auto ret_hook = plugin->createReturnHook<macos_api_result>(info, &macos_apimon::return_cb, hook->entry.function_name.c_str());
         if (ret_hook)
@@ -186,8 +257,12 @@ event_response_t macos_apimon::call_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* i
             params->hook = hook;
             params->arguments = std::move(arguments);
 
-            auto hookID = make_hook_id(info, params->target_rsp);
-            plugin->ret_hooks[hookID] = std::move(ret_hook);
+            params->stack = stack;
+            params->called_from = called_from;
+            params->process = info->proc_data.base_addr;
+            params->process_name = info->proc_data.name ?: "";
+            params->id = id;
+            plugin->ret_hooks[id] = std::move(ret_hook);
             return VMI_EVENT_RESPONSE_NONE;
         }
     }
@@ -232,15 +307,8 @@ bool macos_apimon::set_hook(macos_api_hook* hook, const std::vector<addr_t>& pro
     return false;
 }
 
-macos_apimon::macos_apimon(drakvuf_t drakvuf, const apimon_config* config, output_format_t output)
-    : pluginex(drakvuf, output)
+void macos_apimon::read_hooks_file(const apimon_config* config)
 {
-    if (!config->dll_hooks_list)
-    {
-        PRINT_DEBUG("[APIMON] No hooks file given: nothing to trace\n");
-        return;
-    }
-
     std::ifstream ifs(config->dll_hooks_list, std::ifstream::in);
     if (!ifs)
     {
@@ -250,9 +318,6 @@ macos_apimon::macos_apimon(drakvuf_t drakvuf, const apimon_config* config, outpu
 
     PrinterConfig printer_config{};
     printer_config.print_no_addr = config->print_no_addr;
-
-    std::vector<addr_t> processes;
-    drakvuf_enumerate_processes(drakvuf, process_visitor, &processes);
 
     std::string line;
     for (size_t line_no = 1; std::getline(ifs, line); line_no++)
@@ -272,15 +337,42 @@ macos_apimon::macos_apimon(drakvuf_t drakvuf, const apimon_config* config, outpu
             throw -1;
         }
 
-        if (!hook->entry.actions.log)
-            continue;
-
         hook->plugin = this;
-        if (this->set_hook(hook.get(), processes))
+        if (hook->entry.actions.log)
             this->hooks.push_back(std::move(hook));
-        else
-            fprintf(stderr, "[APIMON] %s!%s was not found in any process\n", hook->entry.dll_name.c_str(), hook->entry.function_name.c_str());
     }
+}
+
+macos_apimon::macos_apimon(drakvuf_t drakvuf, const apimon_config* config, output_format_t output)
+    : pluginex(drakvuf, output)
+{
+    if (!config->dll_hooks_list)
+    {
+        PRINT_DEBUG("[APIMON] No hooks file given: nothing to trace\n");
+        return;
+    }
+
+    // The whole file first: nothing may be thrown once a breakpoint points to this object
+    this->read_hooks_file(config);
+
+    std::vector<addr_t> processes;
+    drakvuf_enumerate_processes(drakvuf, process_visitor, &processes);
+
+    auto not_found = [&](const std::unique_ptr<macos_api_hook>& hook)
+    {
+        if (this->set_hook(hook.get(), processes))
+            return false;
+        fprintf(stderr, "[APIMON] %s!%s was not found in any process\n", hook->entry.dll_name.c_str(), hook->entry.function_name.c_str());
+        return true;
+    };
+    this->hooks.erase(std::remove_if(this->hooks.begin(), this->hooks.end(), not_found), this->hooks.end());
+
+    if (this->hooks.empty())
+        return;
+
+    this->exit_hook = createSyscallHook("proc_exit", &macos_apimon::exit_cb);
+    if (!this->exit_hook)
+        fprintf(stderr, "[APIMON] Failed to hook proc_exit: the calls a process ends in will not be reported\n");
 }
 
 macos_apimon::~macos_apimon()

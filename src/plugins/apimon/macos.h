@@ -132,11 +132,20 @@ struct macos_api_result : PluginResult
         : PluginResult()
         , hook()
         , arguments()
+        , id()
+        , stack()
+        , called_from()
+        , process()
     {
     }
 
     const macos_api_hook* hook;
     std::vector<std::string> arguments;
+    std::pair<uint64_t, addr_t> id; // in ret_hooks
+    addr_t stack;                   // the stack pointer once the function has returned
+    addr_t called_from;
+    addr_t process;
+    std::string process_name; // the program may have been replaced since
 };
 
 /*
@@ -156,12 +165,21 @@ class macos_apimon : public pluginex
 public:
     std::vector<std::unique_ptr<macos_api_hook>> hooks;
 
-    std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>> ret_hooks;
+    // By thread and place in its stack
+    using pending_calls = std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>>;
+    pending_calls ret_hooks;
+    bool told_full = false;
 
+    std::unique_ptr<libhook::SyscallHook> exit_hook;
+
+    event_response_t exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     static event_response_t call_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t return_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     void print_call(drakvuf_trap_info_t* info, const macos_api_hook* hook, const std::vector<std::string>& arguments,
         addr_t called_from, const uint64_t* return_value);
+    void read_hooks_file(const apimon_config* config);
+    void drop_call(drakvuf_trap_info_t* info, pending_calls::iterator call);
+    bool find_place(drakvuf_trap_info_t* info, const macos_api_hook* hook, addr_t stack, addr_t called_from, std::pair<uint64_t, addr_t>& id);
     bool set_hook(macos_api_hook* hook, const std::vector<addr_t>& processes);
 
     macos_apimon(drakvuf_t drakvuf, const apimon_config* config, output_format_t output);
