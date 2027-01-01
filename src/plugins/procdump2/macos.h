@@ -163,7 +163,7 @@ private:
     bool dump_new_processes_on_finish;
     uint32_t begin_stop_at{0};
     uint64_t procdumps_count{0};
-    std::set<vmi_pid_t> finished;
+    std::set<std::pair<vmi_pid_t, addr_t>> finished;
     std::set<vmi_pid_t> running_at_start;
 
     /* Offsets from the profile */

@@ -507,8 +507,31 @@ static void write_metadata(const std::filesystem::path& path, const proc_data_t&
     json_object_put(jobj);
 }
 
+/* Stops the guest for as long as it lives */
+struct guest_pause
+{
+    explicit guest_pause(drakvuf_t drakvuf_) : drakvuf(drakvuf_)
+    {
+        drakvuf_pause(drakvuf);
+    }
+    guest_pause(const guest_pause&) = delete;
+    guest_pause& operator=(const guest_pause&) = delete;
+    ~guest_pause()
+    {
+        drakvuf_resume(drakvuf);
+    }
+
+    drakvuf_t drakvuf;
+};
+
 void macos_procdump::dump_process(addr_t process_base, bool on_exit)
 {
+    /*
+     * The whole guest waits, not only the processor that runs the process: the others would
+     * go on, ask it for an answer (to flush its TLB), and panic when none comes. Nor do the
+     * regions change while they are read.
+     */
+    guest_pause paused(drakvuf);
     proc_data_t data = {};
     addr_t dtb = 0;
 
@@ -542,6 +565,8 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     {
         auto vmi = vmi_lock_guard(drakvuf);
 
+        // The pages of an address change when they are copied on write: no translation LibVMI remembers is to be trusted
+        vmi_v2pcache_flush(vmi, dtb);
         auto runs = this->memory_runs(vmi, process_base, dtb, &truncated);
         truncated = keep_within_bounds(runs) || truncated;
         failure = write_core(vmi, dtb, runs, (procdump_dir / data_file_name).string(), dump_compression, &dump_size);
@@ -552,7 +577,7 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     if (!failure)
     {
         write_metadata(procdump_dir / (data_file_name + ".metadata"s), data, dump_size, dump_compression, data_file_name, idx, status);
-        this->finished.insert(data.pid);
+        this->finished.insert({ data.pid, process_base });
     }
 
     this->print_result(process_base, data, on_exit, idx, dump_size, status);
@@ -575,7 +600,7 @@ event_response_t macos_procdump::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
     else if (process != info->proc_data.base_addr)
         drakvuf_get_process_pid(drakvuf, process, &pid);
 
-    if (process && !this->finished.count(pid))
+    if (process && !this->finished.count({ pid, process }))
         this->dump_process(process, true);
 
     return VMI_EVENT_RESPONSE_NONE;
@@ -660,8 +685,10 @@ bool macos_procdump::stop_impl()
 
     for (auto pid : wanted)
     {
+        // Between the two the process could end, and its proc be another one's
+        guest_pause paused(drakvuf);
         addr_t process = 0;
-        if (!this->finished.count(pid) && drakvuf_find_process(drakvuf, pid, nullptr, &process))
+        if (drakvuf_find_process(drakvuf, pid, nullptr, &process) && !this->finished.count({ pid, process }))
             this->dump_process(process, false);
     }
 
