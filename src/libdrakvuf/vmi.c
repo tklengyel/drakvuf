@@ -124,6 +124,7 @@
 #include "private.h"
 #include "libdrakvuf.h"
 #include "vmi.h"
+#include "macos.h"
 
 static uint8_t bp = TRAP;
 
@@ -317,6 +318,23 @@ static bool refresh_shadow_copy(vmi_instance_t vmi, struct memcb_pass* pass)
         return 0;
 
     return 1;
+}
+
+/*
+ * xnu does not write a thread pointer that the vCPU has already, so the switch to a thread with the same one is not
+ * seen. Those of the threads that are followed are kept: a thread of another program may have one of them.
+ */
+static bool context_remember_thread(drakvuf_t drakvuf, const x86_registers_t* regs)
+{
+    if ( g_hash_table_size(drakvuf->context_threads) < MAX_FOLLOWED_PROCESSES )
+        g_hash_table_add(drakvuf->context_threads, GSIZE_TO_POINTER(macos_get_thread_pointer(regs)));
+    return true;
+}
+
+static bool context_next_switch_is_seen(drakvuf_t drakvuf, const x86_registers_t* regs)
+{
+    return macos_next_switch_is_seen(regs) &&
+        !g_hash_table_contains(drakvuf->context_threads, GSIZE_TO_POINTER(macos_get_thread_pointer(regs)));
 }
 
 static void fill_event_proc_data(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_info,
@@ -703,9 +721,11 @@ static void fill_event_proc_data(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_in
      * On a macOS guest with a list of processes to follow: this event tells which process the
      * vCPU runs, and so which view it goes back to once the event is handled. A kernel thread
      * (PID 0) tells nothing: it runs between two user threads without the switch being seen.
+     * The breakpoints also stay when the switch to the next thread may not be seen.
      */
     if ( drakvuf->context_filter_only && proc_data->pid > 0 && trap_info->vcpu < MAX_DRAKVUF_VCPU )
-        drakvuf->vcpu_monitor[trap_info->vcpu] = drakvuf_context_filter_update(drakvuf, proc_data);
+        drakvuf->vcpu_monitor[trap_info->vcpu] = drakvuf_context_filter_update(drakvuf, proc_data) ?
+            context_remember_thread(drakvuf, trap_info->regs) : !context_next_switch_is_seen(drakvuf, trap_info->regs);
 
     trap_info->timestamp = g_get_real_time();
     copy_proc_data_from_priv(&trap_info->proc_data, proc_data);
@@ -1272,7 +1292,7 @@ static event_response_t _cr3_cb(drakvuf_t drakvuf, vmi_event_t* event)
         rsp |= apply_registers(drakvuf, event->vcpu_id, event->x86_regs);
     }
 
-    if (drakvuf->enable_cr3_based_interception)
+    if (is_cr3_intercepted(drakvuf))
     {
         char* process_name = drakvuf_get_current_process_name(drakvuf, &trap_info, false);
         GSList* process = drakvuf->context_switch_intercept_processes;
@@ -1795,7 +1815,7 @@ void remove_trap(drakvuf_t drakvuf,
             if (CR3 == trap->regaccess.type)
             {
                 drakvuf->cr3 = g_slist_remove(drakvuf->cr3, trap);
-                if ( !drakvuf->cr3 && !drakvuf->enable_cr3_based_interception )
+                if ( !drakvuf->cr3 && !is_cr3_intercepted(drakvuf) )
                     control_cr3_trap(drakvuf, 0);
             }
             else if (CR4 == trap->regaccess.type)
@@ -2602,6 +2622,77 @@ static event_response_t context_switch_cb(vmi_instance_t vmi, vmi_event_t* event
 /* MSR_KERNEL_GS_BASE: in the kernel, where xnu keeps the user thread pointer of the running thread */
 #define MACOS_MSR_KERNEL_GS_BASE 0xC0000102
 
+/*
+ * int fork1(proc_t parent_proc, thread_t *child_threadp, int kind, coalition_t *coalitions)
+ * thread_t cloneproc(task_t parent_task, coalition_t *parent_coalitions, proc_t parent_proc, cloneproc_flags_t clone_flags)
+ *
+ * fork(), vfork() and posix_spawn() go through the first, and every exec through the second. The event alone is
+ * enough: it makes the filter look at the process before it has a child, and before an exec makes it the child of
+ * the parent it has at that time, which is launchd when its own has ended. One that does nothing else that is
+ * watched would not be known as a descendant of a followed process, nor would what it starts.
+ */
+static const char* const context_fork_functions[CONTEXT_FORK_TRAPS] = { "fork1", "cloneproc" };
+
+static event_response_t context_fork_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    UNUSED(drakvuf);
+    UNUSED(info);
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+static void watch_forks(drakvuf_t drakvuf)
+{
+    for ( unsigned int i = 0; i < CONTEXT_FORK_TRAPS; i++ )
+    {
+        drakvuf_trap_t* trap = &drakvuf->context_fork_traps[i];
+        addr_t function = 0;
+
+        memset(trap, 0, sizeof(*trap));
+        trap->type = BREAKPOINT;
+        trap->cb = context_fork_cb;
+        trap->name = context_fork_functions[i];
+        trap->breakpoint.lookup_type = LOOKUP_KERNEL;
+        trap->breakpoint.addr_type = ADDR_VA;
+
+        // Not ADDR_SYMBOL: there is no single base to add on macOS
+        if ( drakvuf_get_kernel_symbol_va(drakvuf, trap->name, &function) )
+            trap->breakpoint.addr = function;
+
+        if ( !function || !drakvuf_add_trap(drakvuf, trap) )
+            fprintf(stderr, "Failed to watch %s(): some descendants of the followed processes may be missed\n", trap->name);
+    }
+}
+
+static void unwatch_forks(drakvuf_t drakvuf)
+{
+    for ( unsigned int i = 0; i < CONTEXT_FORK_TRAPS; i++ )
+        drakvuf_remove_trap(drakvuf, &drakvuf->context_fork_traps[i], NULL);
+}
+
+static void context_look_at_process(drakvuf_t drakvuf, addr_t process, void* ctx)
+{
+    UNUSED(ctx);
+    proc_data_priv_t proc_data = { 0 };
+
+    if ( drakvuf_get_process_data_priv(drakvuf, process, &proc_data) )
+        drakvuf_context_filter_update(drakvuf, &proc_data);
+    g_free((char*)proc_data.name);
+}
+
+/*
+ * The processes that run already, the guest being paused: one that waits for its child makes no event, and the child
+ * would not be known as its descendant. The list does not put a parent before its children.
+ */
+static void follow_running_processes(drakvuf_t drakvuf)
+{
+    guint known;
+    do
+    {
+        known = g_hash_table_size(drakvuf->context_followed_ids);
+        drakvuf_enumerate_processes(drakvuf, context_look_at_process, NULL);
+    } while ( g_hash_table_size(drakvuf->context_followed_ids) > known );
+}
+
 /* The guest is paused */
 static void unwatch_context_switches(drakvuf_t drakvuf)
 {
@@ -2619,12 +2710,22 @@ static void unwatch_context_switches(drakvuf_t drakvuf)
 static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
 {
     bool toggle = !drakvuf->context_filter_only;
+
+    if ( toggle )
+        watch_forks(drakvuf);
+    else
+        unwatch_forks(drakvuf);
+
     drakvuf_pause(drakvuf);
 
     if ( toggle )
     {
         if ( !drakvuf->context_followed )
             drakvuf->context_followed = g_hash_table_new(g_direct_hash, g_direct_equal);
+        if ( !drakvuf->context_followed_ids )
+            drakvuf->context_followed_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+        if ( !drakvuf->context_threads )
+            drakvuf->context_threads = g_hash_table_new(g_direct_hash, g_direct_equal);
 
         drakvuf->context_switch_event.version = VMI_EVENTS_VERSION;
         drakvuf->context_switch_event.type = VMI_EVENT_REGISTER;
@@ -2635,20 +2736,20 @@ static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
         drakvuf->context_switch_event.callback = context_switch_cb;
 
         drakvuf->context_filter_only = true;
+        follow_running_processes(drakvuf);
 
         /*
          * Without the event the processes are still filtered, every vCPU staying on the view
-         * with breakpoints. With it the vCPUs start without breakpoints and get them back
-         * one thread switch at a time; enable_cr3_based_interception is what makes the
-         * handlers put a vCPU back on the view its vcpu_monitor flag asks for.
+         * with breakpoints. With it a vCPU loses its breakpoints at the first event of a
+         * process that is not followed, and gets them back at the next thread switch;
+         * enable_cr3_based_interception is what makes the handlers put a vCPU back on the
+         * view its vcpu_monitor flag asks for.
          */
+        for ( unsigned int i = 0; i < MAX_DRAKVUF_VCPU; i++ )
+            drakvuf->vcpu_monitor[i] = true;
+
         if ( VMI_SUCCESS == vmi_register_event(drakvuf->vmi, &drakvuf->context_switch_event) )
-        {
-            if ( VMI_SUCCESS == vmi_slat_switch(drakvuf->vmi, drakvuf->altp2m_idrx) )
-                drakvuf->enable_cr3_based_interception = true;
-            else
-                vmi_clear_event(drakvuf->vmi, &drakvuf->context_switch_event, NULL);
-        }
+            drakvuf->enable_cr3_based_interception = true;
         else
             PRINT_DEBUG("Failed to watch thread switches: processes are filtered, not skipped\n");
     }
@@ -2660,6 +2761,8 @@ static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
             vmi_slat_switch(drakvuf->vmi, drakvuf->altp2m_idx);
         }
         g_hash_table_remove_all(drakvuf->context_followed);
+        g_hash_table_remove_all(drakvuf->context_followed_ids);
+        g_hash_table_remove_all(drakvuf->context_threads);
         drakvuf->context_filter_only = false;
     }
 

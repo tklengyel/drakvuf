@@ -109,6 +109,19 @@
 #include "libdrakvuf.h"
 
 addr_t macos_get_current_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
+/*
+ * xnu writes MSR_KERNEL_GS_BASE at a thread switch only when the new thread has another thread
+ * pointer. Many have the same one: that of a main thread is the address of a variable of the
+ * system libraries, which is the same in every process, and it is 0 until the thread sets it.
+ * False: the switch from the running thread to another one may not be seen.
+ */
+addr_t macos_get_thread_pointer(const x86_registers_t* regs);
+bool macos_next_switch_is_seen(const x86_registers_t* regs);
+
+/* The numbers xnu gives a process and the one that made it. Unlike a PID, they are never used again. */
+bool macos_get_process_unique_ids(drakvuf_t drakvuf, addr_t process_base, uint64_t* id, uint64_t* parent_id);
+
 addr_t macos_get_current_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 char* macos_get_process_name(drakvuf_t drakvuf, addr_t process_base, bool fullpath);
 char* macos_get_current_process_name(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool fullpath);

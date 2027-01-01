@@ -114,6 +114,10 @@
 
 /* VM_MIN_KERNEL_ADDRESS of x86_64 xnu: every kernel pointer is above it. */
 #define MACOS_MIN_KERNEL_ADDRESS 0xffffff8000000000ULL
+#define MACOS_MAX_USER_ADDRESS 0x0000800000000000ULL
+/* <mach/shared_region.h>: where every process has the system libraries and their variables */
+#define MACOS_SHARED_REGION_BASE 0x00007ff800000000ULL
+#define MACOS_SHARED_REGION_SIZE 0x00000007fe000000ULL
 /* Bound on the walk of allproc, far above what a guest can hold. */
 #define MACOS_MAX_PROCESSES 0x10000
 /* Bound on the depth of a path. */
@@ -200,6 +204,19 @@ addr_t macos_get_current_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return thread >= MACOS_MIN_KERNEL_ADDRESS ? thread : 0;
 }
 
+addr_t macos_get_thread_pointer(const x86_registers_t* regs)
+{
+    /* In the kernel the thread pointer of userspace is in the shadow GS */
+    return regs->gs_base >= MACOS_MIN_KERNEL_ADDRESS ? regs->shadow_gs : regs->gs_base;
+}
+
+bool macos_next_switch_is_seen(const x86_registers_t* regs)
+{
+    addr_t self = macos_get_thread_pointer(regs);
+
+    return self && (self < MACOS_SHARED_REGION_BASE || self - MACOS_SHARED_REGION_BASE >= MACOS_SHARED_REGION_SIZE);
+}
+
 addr_t macos_get_current_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /* current_proc(): thread->t_tro->tro_proc */
@@ -249,7 +266,8 @@ static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags
     if ( flags & MACOS_VROOT )
     {
         addr_t mount = 0;
-        if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
+        if ( !drakvuf->offsets[MACOS_VNODE_V_MOUNT] ||
+            !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
             return false;
         if ( !kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], next) )
             return false;
@@ -425,6 +443,16 @@ char* macos_get_current_process_name(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 bool macos_get_process_pid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* pid)
 {
     return kernel_read_32(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PID], (uint32_t*)pid);
+}
+
+bool macos_get_process_unique_ids(drakvuf_t drakvuf, addr_t process_base, uint64_t* id, uint64_t* parent_id)
+{
+    addr_t proc_ro = 0;
+
+    return kernel_read_addr(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PROC_RO], &proc_ro) &&
+        proc_ro >= MACOS_MIN_KERNEL_ADDRESS &&
+        kernel_read_64(drakvuf, proc_ro + drakvuf->offsets[MACOS_PROC_RO_P_UNIQUEID], id) &&
+        kernel_read_64(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PUNIQUEID], parent_id);
 }
 
 bool macos_get_process_ppid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* ppid)
