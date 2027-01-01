@@ -108,12 +108,18 @@
 #include "plugins/output_format.h"
 #include "macos.h"
 
-/* <spawn.h>: the new image replaces the caller, as execve() does */
-#define MACOS_POSIX_SPAWN_SETEXEC 0x0040
+/* <sys/proc_internal.h>: what fork1() is called for */
+#define MACOS_PROC_CREATE_SPAWN 1
 
 /* Bounds on what is copied out of the guest for one event */
 #define MACOS_MAX_ARGV 64
 #define MACOS_MAX_COMMAND_LINE 4096
+
+/* A thread that is ended inside posix_spawn() leaves its entry behind */
+#define MACOS_MAX_SPAWNED 4096
+
+/* Processes that are ending */
+#define MACOS_MAX_ENDING 0x10000
 
 /*
  * A BSD system call handler is `int name(proc_t p, struct name_args *uap, int32_t *retval)`.
@@ -180,8 +186,10 @@ std::string macos_procmon::read_string_array(drakvuf_t drakvuf, drakvuf_trap_inf
     return joined;
 }
 
-void macos_procmon::track_exec(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t path, addr_t argv, addr_t pid_addr, bool replaces_caller)
+void macos_procmon::track_exec(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t path, addr_t argv, bool is_exec)
 {
+    this->spawned.erase({ info->proc_data.pid, info->proc_data.tid });
+
     auto hook = this->createReturnHook<macos_exec_data>(info, &macos_procmon::exec_ret_cb, info->trap->name);
     if (!hook)
         return;
@@ -190,8 +198,7 @@ void macos_procmon::track_exec(drakvuf_t drakvuf, drakvuf_trap_info_t* info, add
     params->setResultCallParams(drakvuf, info);
     params->image_path = this->read_string(drakvuf, info, path);
     params->command_line = this->read_string_array(drakvuf, info, argv);
-    params->pid_addr = pid_addr;
-    params->replaces_caller = replaces_caller;
+    params->is_exec = is_exec;
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks[hookID] = std::move(hook);
@@ -209,27 +216,8 @@ event_response_t macos_procmon::spawn_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
     if (!this->read_arguments(drakvuf, info, args, 5))
         return VMI_EVENT_RESPONSE_NONE;
 
-    // adesc->attrp->psa_flags tells whether the caller itself becomes the new program
-    uint16_t flags = 0;
-    if (args[2])
-    {
-        auto vmi = vmi_lock_guard(drakvuf);
-        ACCESS_CONTEXT(ctx,
-            .translate_mechanism = VMI_TM_PROCESS_DTB,
-            .dtb = info->regs->cr3,
-            .addr = args[2] + this->spawn_desc_attrp
-        );
-
-        addr_t attrp = 0;
-        if (VMI_SUCCESS == vmi_read_addr(vmi, &ctx, &attrp) && attrp)
-        {
-            ctx.addr = attrp + this->spawnattr_flags;
-            if (VMI_FAILURE == vmi_read_16(vmi, &ctx, &flags))
-                flags = 0;
-        }
-    }
-
-    this->track_exec(drakvuf, info, args[1], args[3], args[0], flags & MACOS_POSIX_SPAWN_SETEXEC);
+    // Whether the caller itself becomes the new program (POSIX_SPAWN_SETEXEC) is in its memory too: see exec_ret_cb()
+    this->track_exec(drakvuf, info, args[1], args[3], false);
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -245,29 +233,23 @@ event_response_t macos_procmon::exec_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* 
     if (!this->read_arguments(drakvuf, info, args, 2))
         return VMI_EVENT_RESPONSE_NONE;
 
-    this->track_exec(drakvuf, info, args[0], args[1], 0, true);
+    this->track_exec(drakvuf, info, args[0], args[1], true);
     return VMI_EVENT_RESPONSE_NONE;
 }
 
-/* The proc the program runs in, or 0. *new_pid is set to 0 when it is not the PID of a child of the caller. */
-static addr_t started_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info, bool replaces_caller, int* new_pid)
+/* The proc the program runs in, or 0 */
+static addr_t started_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const macos_child* child)
 {
     addr_t process = 0;
-    bool found = *new_pid > 0 && drakvuf_find_process(drakvuf, *new_pid, nullptr, &process);
+    bool found = drakvuf_find_process(drakvuf, child ? child->pid : info->proc_data.pid, nullptr, &process);
 
-    // exec gives the program a new proc, which takes over the PID: the thread that returns here still belongs to the old one
-    if (replaces_caller)
-        return found ? process : info->proc_data.base_addr;
+    // The child may have ended already, or have become another program
+    if (child)
+        return found && process == child->process ? process : 0;
 
-    // The PID was read in the memory of the caller, where another of its threads may have changed it
-    vmi_pid_t parent = -1;
-    if (found && drakvuf_get_process_ppid(drakvuf, process, &parent) && parent == info->proc_data.pid)
-        return process;
-
-    // A child that has ended already is not found: its PID is given as the caller has it
-    if (found)
-        *new_pid = 0;
-    return 0;
+    // exec gives the program a new proc, which takes over the PID: the thread that returns here still belongs to the old
+    // one. When that one is found the program has ended already, or it was refused too late for execve() to return an error.
+    return found && process != info->proc_data.base_addr ? process : 0;
 }
 
 event_response_t macos_procmon::exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
@@ -276,32 +258,26 @@ event_response_t macos_procmon::exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info
     if (!params->verifyResultCallParams(drakvuf, info))
         return VMI_EVENT_RESPONSE_NONE;
 
-    // The handler returns an errno. On success posix_spawn() has stored the new PID at *pid.
+    // The handler returns an errno
     int error = (int)info->regs->rax;
-    int new_pid = params->replaces_caller ? info->proc_data.pid : 0;
 
-    if (!error && !params->replaces_caller && params->pid_addr)
-    {
-        auto vmi = vmi_lock_guard(drakvuf);
-        ACCESS_CONTEXT(ctx,
-            .translate_mechanism = VMI_TM_PROCESS_DTB,
-            .dtb = info->regs->cr3,
-            .addr = params->pid_addr
-        );
-
-        uint32_t pid = 0;
-        if (VMI_SUCCESS == vmi_read_32(vmi, &ctx, &pid))
-            new_pid = (int)pid;
-    }
+    /*
+     * What the caller asked for and the PID it is given are in its memory, where it can change them. The kernel
+     * made a child, or the caller became the program.
+     */
+    auto spawned_child = this->spawned.find({ info->proc_data.pid, info->proc_data.tid });
+    const macos_child* child = spawned_child != this->spawned.end() ? &spawned_child->second : nullptr;
+    bool replaces_caller = !error && (params->is_exec || (this->child_is_known && !child));
+    int new_pid = replaces_caller ? info->proc_data.pid : child && !error ? child->pid : 0;
 
     /*
      * Once the program is started the kernel knows its executable and holds a copy of
      * its arguments, which is more reliable than the caller's strings read on entry:
      * those are relative paths, or sit on pages that were not in memory yet.
      */
-    if (!error)
+    if (!error && (child || replaces_caller))
     {
-        addr_t process = started_process(drakvuf, info, params->replaces_caller, &new_pid);
+        addr_t process = started_process(drakvuf, info, child);
         if (process)
         {
             char* path = drakvuf_get_process_name(drakvuf, process, true);
@@ -324,9 +300,12 @@ event_response_t macos_procmon::exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info
         keyval("ImagePathName", fmt::Estr(params->image_path)),
         keyval("CommandLine", fmt::Estr(params->command_line)),
         keyval("NewPid", fmt::Nval(new_pid)),
-        keyval("ReplacesCaller", fmt::Nval((int)params->replaces_caller)),
+        keyval("ReplacesCaller", fmt::Nval((int)replaces_caller)),
         keyval("Error", fmt::Nval(error))
     );
+
+    if (child)
+        this->spawned.erase(spawned_child);
 
     auto hookID = make_hook_id(info, params->target_rsp);
     this->ret_hooks.erase(hookID);
@@ -393,20 +372,70 @@ event_response_t macos_procmon::fork_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info
     return VMI_EVENT_RESPONSE_NONE;
 }
 
-event_response_t macos_procmon::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+event_response_t macos_procmon::fork1_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
-    int exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate, boolean_t perf_notify,
-        int jetsam_flags, struct os_reason *exit_reason)
-
-    Every termination goes through it: exit(), a fatal signal, a memory-pressure kill.
-    rv is a wait status: the exit code in bits 8-15, the terminating signal in bits 0-6.
+    int fork1(proc_t parent_proc, thread_t *child_threadp, int kind, coalition_t *coalitions)
     */
-    PRINT_DEBUG("[PROCMON] Callback: %s\n", info->trap->name);
+    if ((int)drakvuf_get_function_argument(drakvuf, info, 3) != MACOS_PROC_CREATE_SPAWN)
+        return VMI_EVENT_RESPONSE_NONE;
 
-    addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
-    uint32_t status = (uint32_t)drakvuf_get_function_argument(drakvuf, info, 2);
+    auto hook = this->createReturnHook<macos_fork1_data>(info, &macos_procmon::fork1_ret_cb, info->trap->name);
+    if (!hook)
+        return VMI_EVENT_RESPONSE_NONE;
 
+    auto params = libhook::GetTrapParams<macos_fork1_data>(hook->trap_);
+    params->setResultCallParams(drakvuf, info);
+    params->child_thread = drakvuf_get_function_argument(drakvuf, info, 2);
+
+    auto hookID = make_hook_id(info, params->target_rsp);
+    this->ret_hooks[hookID] = std::move(hook);
+
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+event_response_t macos_procmon::fork1_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    auto params = libhook::GetTrapParams<macos_fork1_data>(info);
+    if (!params->verifyResultCallParams(drakvuf, info))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    addr_t thread = 0;
+    if (!(int)info->regs->rax)
+    {
+        auto vmi = vmi_lock_guard(drakvuf);
+        ACCESS_CONTEXT(ctx,
+            .translate_mechanism = VMI_TM_PROCESS_DTB,
+            .dtb = info->regs->cr3,
+            .addr = params->child_thread
+        );
+
+        if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &thread))
+            thread = 0;
+    }
+
+    if (this->spawned.size() >= MACOS_MAX_SPAWNED)
+        this->spawned.clear();
+
+    // A child was made, even when which one cannot be read
+    if (!(int)info->regs->rax)
+    {
+        vmi_pid_t pid = 0;
+        addr_t process = thread ? this->process_of_thread(drakvuf, info, thread) : 0;
+        if (!process || !drakvuf_get_process_pid(drakvuf, process, &pid))
+            pid = process = 0;
+        this->spawned[ { info->proc_data.pid, info->proc_data.tid }] = { pid, process };
+    }
+
+    auto hookID = make_hook_id(info, params->target_rsp);
+    this->ret_hooks.erase(hookID);
+
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+/* status is a wait status: the exit code in bits 8-15, the terminating signal in bits 0-6 */
+void macos_procmon::print_exit(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t process, uint32_t status)
+{
     vmi_pid_t exit_pid = info->proc_data.pid;
     if (process && process != info->proc_data.base_addr)
         drakvuf_get_process_pid(drakvuf, process, &exit_pid);
@@ -420,6 +449,58 @@ event_response_t macos_procmon::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* 
         keyval("ExitStatus", fmt::Nval((int)((status >> 8) & 0xff))),
         keyval("Signal", fmt::Nval((int)(status & 0x7f)))
     );
+}
+
+event_response_t macos_procmon::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    /*
+    int exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate, boolean_t perf_notify,
+        int jetsam_flags, struct os_reason *exit_reason)
+
+    exit(), a fatal signal, a memory-pressure kill. rv is a wait status. Two threads that end the
+    process at the same time both come here, and the second changes nothing. A posix_spawn() that fails
+    after it made the child ends it this way: that one never ran.
+    */
+    PRINT_DEBUG("[PROCMON] Callback: %s\n", info->trap->name);
+
+    addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
+    uint32_t status = (uint32_t)drakvuf_get_function_argument(drakvuf, info, 2);
+
+    if (process && this->process_end.never_ran(drakvuf, info, process))
+        return VMI_EVENT_RESPONSE_NONE;
+
+    // proc_exit() is what takes a process out. When it was not seen, another process may have the same proc by now.
+    vmi_pid_t pid = 0;
+    if (this->proc_exit_hook && process && drakvuf_get_process_pid(drakvuf, process, &pid))
+    {
+        if (this->ending.size() >= MACOS_MAX_ENDING)
+            this->ending.clear();
+        auto known = this->ending.find(process);
+        if (known != this->ending.end() && known->second == pid)
+            return VMI_EVENT_RESPONSE_NONE;
+        this->ending[process] = pid;
+    }
+
+    this->print_exit(drakvuf, info, process, status);
+    return VMI_EVENT_RESPONSE_NONE;
+}
+
+event_response_t macos_procmon::proc_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    /*
+    void proc_exit(proc_t p)
+
+    The last thread of the process has ended. The status is 0 when it ended itself.
+    */
+    addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
+    vmi_pid_t pid = 0;
+    auto known = this->ending.find(process);
+    bool announced = known != this->ending.end() && drakvuf_get_process_pid(drakvuf, process, &pid) && known->second == pid;
+    if (known != this->ending.end())
+        this->ending.erase(known);
+
+    if (process && !announced && this->process_end.ends_unannounced(drakvuf, info, process))
+        this->print_exit(drakvuf, info, process, 0);
 
     return VMI_EVENT_RESPONSE_NONE;
 }
@@ -433,12 +514,33 @@ static const char* const macos_signal_names[] =
     "SIGUSR1", "SIGUSR2"
 };
 
+addr_t macos_procmon::process_of_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t thread)
+{
+    if (!this->thread_t_tro || !this->thread_ro_tro_proc)
+        return 0;
+
+    auto vmi = vmi_lock_guard(drakvuf);
+    ACCESS_CONTEXT(ctx,
+        .translate_mechanism = VMI_TM_PROCESS_DTB,
+        .dtb = info->regs->cr3,
+        .addr = thread + this->thread_t_tro
+    );
+
+    addr_t thread_ro = 0;
+    addr_t process = 0;
+    if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &thread_ro) || !thread_ro)
+        return 0;
+    ctx.addr = thread_ro + this->thread_ro_tro_proc;
+    return VMI_SUCCESS == vmi_read_addr(vmi, &ctx, &process) ? process : 0;
+}
+
 event_response_t macos_procmon::signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     static void psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum, os_reason_t signal_reason)
 
-    Every signal is posted through it: kill(), pthread_kill(), the signals the kernel raises itself.
+    The signals of kill(), pthread_kill() and the kernel (SIGCHLD, SIGPIPE...) are posted through it. The
+    signal of an exception (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) is not: threadsignal() gives it to the thread.
     The target is given as a process, or as one of its threads.
     */
     PRINT_DEBUG("[PROCMON] Callback: %s\n", info->trap->name);
@@ -447,23 +549,8 @@ event_response_t macos_procmon::signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     addr_t thread = drakvuf_get_function_argument(drakvuf, info, 3);
     int signum = (int)drakvuf_get_function_argument(drakvuf, info, 5);
 
-    if (!process && thread && this->thread_t_tro && this->thread_ro_tro_proc)
-    {
-        auto vmi = vmi_lock_guard(drakvuf);
-        ACCESS_CONTEXT(ctx,
-            .translate_mechanism = VMI_TM_PROCESS_DTB,
-            .dtb = info->regs->cr3,
-            .addr = thread + this->thread_t_tro
-        );
-
-        addr_t thread_ro = 0;
-        if (VMI_SUCCESS == vmi_read_addr(vmi, &ctx, &thread_ro) && thread_ro)
-        {
-            ctx.addr = thread_ro + this->thread_ro_tro_proc;
-            if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &process))
-                process = 0;
-        }
-    }
+    if (!process && thread)
+        process = this->process_of_thread(drakvuf, info, thread);
 
     vmi_pid_t target_pid = -1;
     std::string target_name;
@@ -494,18 +581,11 @@ event_response_t macos_procmon::signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
 }
 
 macos_procmon::macos_procmon(drakvuf_t drakvuf, const procmon_config* config, output_format_t output)
-    : pluginex(drakvuf, output), spawn_desc_attrp(8), spawnattr_flags(0), thread_t_tro(0), thread_ro_tro_proc(0)
+    : pluginex(drakvuf, output), child_is_known(false), thread_t_tro(0), thread_ro_tro_proc(0)
 {
     (void)config;
 
-    // struct _posix_spawn_args_desc { size_t attr_size; _posix_spawnattr_t attrp; ... }
-    // struct _posix_spawnattr { short psa_flags; ... }
     addr_t offset = 0;
-    if (drakvuf_get_kernel_struct_member_rva(drakvuf, "_posix_spawn_args_desc", "attrp", &offset))
-        this->spawn_desc_attrp = offset;
-    if (drakvuf_get_kernel_struct_member_rva(drakvuf, "_posix_spawnattr", "psa_flags", &offset))
-        this->spawnattr_flags = offset;
-
     if (drakvuf_get_kernel_struct_member_rva(drakvuf, "thread", "t_tro", &offset))
         this->thread_t_tro = offset;
     if (drakvuf_get_kernel_struct_member_rva(drakvuf, "thread_ro", "tro_proc", &offset))
@@ -524,9 +604,19 @@ macos_procmon::macos_procmon(drakvuf_t drakvuf, const procmon_config* config, ou
     if (!this->fork_hook)
         PRINT_DEBUG("[PROCMON] Failed to hook fork\n");
 
+    this->fork1_hook = createSyscallHook("fork1", &macos_procmon::fork1_cb);
+    this->child_is_known = this->fork1_hook && this->thread_t_tro && this->thread_ro_tro_proc;
+    if (!this->child_is_known)
+        fprintf(stderr, "[PROCMON] Failed to hook fork1(): the events of posix_spawn() will have no NewPid\n");
+
     this->exit_hook = createSyscallHook("exit_with_reason", &macos_procmon::exit_cb);
     if (!this->exit_hook)
         PRINT_DEBUG("[PROCMON] Failed to hook exit_with_reason\n");
+
+    if (this->process_end.init(drakvuf))
+        this->proc_exit_hook = createSyscallHook("proc_exit", &macos_procmon::proc_exit_cb);
+    if (!this->proc_exit_hook)
+        fprintf(stderr, "[PROCMON] Failed to hook proc_exit(): a process ended by its last thread will not be reported\n");
 
     this->signal_hook = createSyscallHook("psignal_internal", &macos_procmon::signal_cb);
     if (!this->signal_hook)

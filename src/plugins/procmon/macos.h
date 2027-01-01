@@ -108,8 +108,10 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include "plugins/plugins_ex.h"
+#include "helpers/macos_process.h"
 #include "linux.h"  // struct procmon_config
 
 struct macos_exec_data : PluginResult
@@ -118,15 +120,13 @@ struct macos_exec_data : PluginResult
         : PluginResult()
         , image_path()
         , command_line()
-        , pid_addr()
-        , replaces_caller()
+        , is_exec()
     {
     }
 
     std::string image_path;
     std::string command_line;
-    addr_t pid_addr;        // where posix_spawn() stores the new PID, in the caller's memory
-    bool replaces_caller;   // execve(), or posix_spawn() with POSIX_SPAWN_SETEXEC
+    bool is_exec;           // execve(), and not posix_spawn()
 };
 
 struct macos_fork_data : PluginResult
@@ -140,11 +140,30 @@ struct macos_fork_data : PluginResult
     addr_t retval;          // the handler's int32_t retval[2]; retval[0] is the child's PID
 };
 
+struct macos_fork1_data : PluginResult
+{
+    macos_fork1_data()
+        : PluginResult()
+        , child_thread()
+    {
+    }
+
+    addr_t child_thread;    // where fork1() stores the first thread of the child
+};
+
+struct macos_child
+{
+    int pid;
+    addr_t process;
+};
+
 /*
  * Process creation and termination on xnu:
  *   posix_spawn, __mac_execve          a program is started (execve() goes through __mac_execve())
  *   fork                               a process is duplicated
- *   exit_with_reason                   a process ends, whatever the cause
+ *   fork1                              which child a posix_spawn() made
+ *   exit_with_reason                   a process ends: exit(), a fatal signal, a memory-pressure kill
+ *   proc_exit                          a process ends because its last thread has ended itself
  *   psignal_internal                   a signal is posted to a process or to a thread
  */
 class macos_procmon : public pluginex
@@ -154,15 +173,23 @@ public:
     std::unique_ptr<libhook::SyscallHook> spawn_hook;
     std::unique_ptr<libhook::SyscallHook> mac_execve_hook;
     std::unique_ptr<libhook::SyscallHook> fork_hook;
+    std::unique_ptr<libhook::SyscallHook> fork1_hook;
     std::unique_ptr<libhook::SyscallHook> exit_hook;
+    std::unique_ptr<libhook::SyscallHook> proc_exit_hook;
     std::unique_ptr<libhook::SyscallHook> signal_hook;
 
     /* Return hooks */
     std::map<std::pair<uint64_t, addr_t>, std::unique_ptr<libhook::ReturnHook>> ret_hooks;
 
-    /* Offsets of the posix_spawn() attributes, in the caller's memory */
-    addr_t spawn_desc_attrp;
-    addr_t spawnattr_flags;
+    /* The child of the posix_spawn() a thread is in */
+    std::map<std::pair<vmi_pid_t, uint32_t>, macos_child> spawned;
+
+    bool child_is_known;    // whether the map above is filled
+
+    /* Procs that exit_with_reason() has been called for, until proc_exit(), and their PIDs */
+    std::unordered_map<addr_t, vmi_pid_t> ending;
+
+    macos_process_end process_end;
 
     /* thread->t_tro->tro_proc: the process of a thread */
     addr_t thread_t_tro;
@@ -172,18 +199,23 @@ public:
     event_response_t spawn_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t exec_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t fork_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    event_response_t fork1_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    event_response_t proc_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t signal_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Return callbacks */
     event_response_t exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t fork_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    event_response_t fork1_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 
     /* Helpers */
     bool read_arguments(drakvuf_t drakvuf, drakvuf_trap_info_t* info, uint64_t* values, size_t count);
     std::string read_string(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t addr);
     std::string read_string_array(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t addr);
-    void track_exec(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t path, addr_t argv, addr_t pid_addr, bool replaces_caller);
+    void track_exec(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t path, addr_t argv, bool is_exec);
+    addr_t process_of_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t thread);
+    void print_exit(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t process, uint32_t status);
 
     macos_procmon(drakvuf_t drakvuf, const procmon_config* config, output_format_t output);
     macos_procmon(const macos_procmon&) = delete;
