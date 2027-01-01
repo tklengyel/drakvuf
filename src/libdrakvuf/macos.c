@@ -407,7 +407,7 @@ static char* macos_get_process_path(drakvuf_t drakvuf, addr_t process_base)
     entry->vnode = vnode;
     entry->pid = pid;
     entry->path = g_strdup(path);
-    g_hash_table_replace(drakvuf->macos_path_cache, g_memdup2(&process_base, sizeof(process_base)), entry);
+    g_hash_table_replace(drakvuf->macos_path_cache, g_memdup_compat(&process_base, sizeof(process_base)), entry);
 
     return path;
 }
@@ -502,7 +502,7 @@ bool macos_get_process_data(drakvuf_t drakvuf, addr_t process_base, proc_data_pr
 
     if ( !macos_get_process_ppid(drakvuf, process_base, &proc_data->ppid) )
     {
-        PRINT_DEBUG("Failed to gather info for %s:%u\n", proc_data->name, proc_data->pid);
+        PRINT_DEBUG("Failed to gather info for %s:%d\n", proc_data->name ?: "(unknown)", proc_data->pid);
         return false;
     }
 
@@ -720,9 +720,12 @@ bool macos_get_current_process_environ(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     for (int i = 0; i < argc && offset < size; i++)
         offset += strlen(strings + offset) + 1;
 
-    /* The environment ends where the strings for dyld start, the first of which is executable_path= */
+    /*
+     * The environment ends where the strings for dyld start, the first of which is pfz=. The padding
+     * between the two is there only when it is needed for their alignment.
+     */
     *environ = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    while (offset < size && strings[offset] && strncmp(strings + offset, "executable_path=", 16))
+    while (offset < size && strings[offset] && strncmp(strings + offset, "pfz=0x", 6))
     {
         gchar** var_kv = g_strsplit(strings + offset, "=", 2);
         if ( var_kv[0] )
@@ -953,7 +956,8 @@ static addr_t macho_export_to_va(drakvuf_t drakvuf, addr_t dtb, addr_t image, co
         return 0;
 
     uint64_t offset = 0;
-    if ( user_read(drakvuf, dtb, trie_addr, info.export_size, trie) && macho_trie_lookup(trie, info.export_size, symbol, &offset) )
+    if ( user_read(drakvuf, dtb, trie_addr, info.export_size, trie) && macho_trie_lookup(trie, info.export_size, symbol, &offset) &&
+        offset < MACOS_MAX_USER_ADDRESS && image + offset < MACOS_MAX_USER_ADDRESS )
         va = image + offset;
 
     g_free(trie);
@@ -1116,12 +1120,21 @@ bool set_os_macos(drakvuf_t drakvuf)
     if ( !drakvuf_get_kernel_struct_size(drakvuf, "proc", &drakvuf->sizes[MACOS_SIZE_PROC]) )
         return 0;
 
-    /* These are not at offset 0, so a missing one means the profile lacks the structure. */
-    if ( !drakvuf->offsets[MACOS_CPU_DATA_CPU_ACTIVE_THREAD] || !drakvuf->offsets[MACOS_THREAD_T_TRO] ||
-        !drakvuf->offsets[MACOS_THREAD_RO_TRO_PROC] || !drakvuf->offsets[MACOS_PROC_P_PID] )
+    /* These are not at offset 0, so a missing one means the profile lacks it. The others are checked where they are used. */
+    static const enum macos_offsets needed[] =
     {
-        PRINT_DEBUG("The profile lacks cpu_data, thread, thread_ro or proc members\n");
-        return 0;
+        MACOS_CPU_DATA_CPU_ACTIVE_THREAD, MACOS_THREAD_T_TRO, MACOS_THREAD_THREAD_ID, MACOS_THREAD_RO_TRO_PROC,
+        MACOS_PROC_P_PID, MACOS_PROC_P_PPID, MACOS_PROC_P_UID, MACOS_PROC_P_COMM, MACOS_PROC_P_NAME,
+        MACOS_PROC_P_ARGSLEN, MACOS_PROC_P_PROC_RO, MACOS_PROC_P_PUNIQUEID, MACOS_PROC_RO_P_UNIQUEID,
+        MACOS_TASK_MAP, MACOS_VM_MAP_PMAP, MACOS_PMAP_PM_CR3, MACOS_VNODE_V_FLAG, MACOS_MOUNT_MNT_VNODECOVERED
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(needed); i++)
+    {
+        if ( !drakvuf->offsets[needed[i]] )
+        {
+            PRINT_DEBUG("The profile lacks %s.%s\n", macos_offset_names[needed[i]][0], macos_offset_names[needed[i]][1]);
+            return 0;
+        }
     }
 
     drakvuf->osi.get_current_thread = macos_get_current_thread;
