@@ -577,7 +577,7 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
     auto [command_line, envp] = parse_top_stack(drakvuf, info, this->filter, p, argc, envc);
     params->command_line = command_line;
     params->envp = envp;
-    params->image_path_name = info->proc_data.name;
+    params->image_path_name = info->proc_data.name ?: "";
     params->new_creds = get_current_credentials(drakvuf, info);
 
     // collect extra usefull information
@@ -659,7 +659,7 @@ event_response_t linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     // We save information about the current process before replacement
     params->setResultCallParams(drakvuf, info);
     params->bprm = drakvuf_get_function_argument(drakvuf, info, 1);
-    params->process_name = info->proc_data.name;
+    params->process_name = info->proc_data.name ?: "";
     char* thread_name = drakvuf_get_process_name(drakvuf, info->proc_data.base_addr, false);
     params->thread_name = thread_name ?: "";
     params->old_creds = get_current_credentials(drakvuf, info);
