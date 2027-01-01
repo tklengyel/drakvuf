@@ -163,6 +163,7 @@ endif
 
 if get_option('plugin-memdump')
     plugin_sources += 'memdump/memdump.cpp'
+    plugin_sources += 'memdump/macos.cpp'
     plugin_sources += 'memdump/stack_util.cpp'
     plugin_sources += 'memdump/userhook.cpp'
 

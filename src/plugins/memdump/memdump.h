@@ -111,6 +111,7 @@
 #include <glib.h>
 #include <libusermode/userhook.hpp>
 #include "plugins/plugins_ex.h"
+#include "macos.h"
 
 struct memdump_config
 {
@@ -144,6 +145,8 @@ public:
     wanted_hooks_t wanted_hooks_32;
     wanted_hooks_t wanted_hooks_64;
 
+    std::unique_ptr<macos_memdump> macos;
+
     memdump(drakvuf_t drakvuf, const memdump_config* config, output_format_t output);
     memdump(const memdump&) = delete;
     memdump& operator=(const memdump&) = delete;
@@ -151,6 +154,7 @@ public:
 
     virtual bool stop_impl() override;
 
+    void init_windows(drakvuf_t drakvuf, const memdump_config* c, output_format_t output);
     void setup_usermode_dotnet_hooks(const memdump_config* c);
     void userhook_init(const memdump_config* c, output_format_t output);
     void userhook_destroy();

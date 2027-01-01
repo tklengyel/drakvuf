@@ -971,12 +971,8 @@ void memdump::setup_usermode_dotnet_hooks(const memdump_config* c)
         PRINT_DEBUG("mscorwks.dll profile not found, memdump will proceed without some .NET hooks\n");
 }
 
-memdump::memdump(drakvuf_t drakvuf, const memdump_config* c, output_format_t output)
-    : pluginex(drakvuf, output)
-    , dumps_count()
+void memdump::init_windows(drakvuf_t drakvuf, const memdump_config* c, output_format_t output)
 {
-    this->memdump_dir = c->memdump_dir;
-
     if (!drakvuf_get_kernel_struct_member_rva(drakvuf, "_LDR_DATA_TABLE_ENTRY", "DllBase", &this->dll_base_rva) ||
         !drakvuf_get_kernel_struct_member_rva(drakvuf, "_KTHREAD", "Process", &this->kthread_process_rva))
     {
@@ -1031,6 +1027,18 @@ memdump::memdump(drakvuf_t drakvuf, const memdump_config* c, output_format_t out
     this->userhook_init(c, output);
 }
 
+memdump::memdump(drakvuf_t drakvuf, const memdump_config* c, output_format_t output)
+    : pluginex(drakvuf, output)
+    , dumps_count()
+{
+    this->memdump_dir = c->memdump_dir;
+
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+        this->macos = std::make_unique<macos_memdump>(drakvuf, this, c, output);
+    else
+        this->init_windows(drakvuf, c, output);
+}
+
 memdump::~memdump()
 {
     userhook_destroy();
@@ -1038,5 +1046,8 @@ memdump::~memdump()
 
 bool memdump::stop_impl()
 {
+    if (this->macos)
+        return this->macos->stop() && pluginex::stop_impl();
+
     return this->userhooks_stop() && pluginex::stop_impl();
 }
