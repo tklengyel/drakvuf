@@ -117,12 +117,16 @@
 
 using namespace syscalls_ns;
 
+/* <sys/errno.h>, in the kernel: the call is made again, or the registers are left as they are (sigreturn()...) */
+#define MACOS_ERESTART (-1)
+#define MACOS_EJUSTRETURN (-2)
+
 /* Handlers of the table slots that are not system calls. */
 static const std::set<std::string> macos_not_a_syscall = { "nosys", "enosys", "kern_invalid" };
 
 /*
  * Where each table is and how its entries are laid out:
- *   struct sysent      { sy_call_t *sy_call; ...; int16_t sy_narg; ... } sysent[nsysent]
+ *   struct sysent      { sy_call_t *sy_call; ...; int32_t sy_return_type; int16_t sy_narg; ... } sysent[nsysent]
  *   struct mach_trap_t { unsigned char mach_trap_arg_count; ...; mach_call_t mach_trap_function; ... }
  *                      mach_trap_table[mach_trap_count]
  */
@@ -166,6 +170,9 @@ static const std::map<std::string, std::set<std::string>> macos_string_arguments
 
 /* Port names are an index in the table of the task above a generation number: MACH_PORT_INDEX() */
 #define MACOS_MACH_PORT_INDEX(name) ((name) >> 8)
+
+/* <sys/sysent.h>: sy_return_type. From this one on the result is one 64-bit value */
+#define MACOS_SYSCALL_RET_OFF_T 3
 
 /* Bounds of the returns that are waited for: the addresses, the threads, and the handlers one is in */
 #define MACOS_MAX_RETURN_TRAPS      1024
@@ -282,6 +289,45 @@ std::vector<macos_syscall_arg> macos_syscalls::get_arguments(json_object* json, 
 }
 
 /*
+ * Prints what the program gets. A Mach trap returns it. A BSD handler returns an errno, and when that is 0 the
+ * result is where its third argument points: two ints, or one 64-bit value, as sysent says.
+ */
+void macos_syscalls::print_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const macos_pending_call& call, uint64_t returned)
+{
+    x86_registers_t regs = *info->regs;
+    auto event_regs = info->regs;
+    const char* trap_name = info->trap->name;
+    int error = call.mach ? 0 : (int)returned;
+
+    regs.rax = returned & 0xffffffff;
+    if (!call.mach && !error)
+    {
+        auto vmi = vmi_lock_guard(drakvuf);
+        ACCESS_CONTEXT(ctx,
+            .translate_mechanism = VMI_TM_PROCESS_DTB,
+            .dtb = regs.cr3,
+            .addr = call.result
+        );
+
+        uint64_t result = 0;
+        if (VMI_SUCCESS == vmi_read_64(vmi, &ctx, &result))
+            regs.rax = call.wide_result ? result : result & 0xffffffff;
+    }
+
+    // The event is named after the system call, not after the place it returns to
+    info->regs = &regs;
+    info->trap->name = call.name;
+    const char* status = error > 0 ? "errno" : nullptr;
+    if (error == MACOS_ERESTART)
+        status = "ERESTART";
+    else if (error == MACOS_EJUSTRETURN)
+        status = "EJUSTRETURN";
+    this->print_sysret(drakvuf, info, call.num, status);
+    info->trap->name = trap_name;
+    info->regs = event_regs;
+}
+
+/*
  * Every handler is called from a handful of places (unix_syscall64(), mach_call_munger64()...),
  * so every return goes through as few addresses. One breakpoint stays on each for good, and
  * what a thread is waiting the return of is remembered per thread: setting and removing a
@@ -309,18 +355,13 @@ event_response_t macos_syscalls::sysret_cb(drakvuf_t drakvuf, drakvuf_trap_info_
     if (outermost == calls.end())
         return VMI_EVENT_RESPONSE_NONE;
 
-    // The handler returns an errno; the system call's own result goes through *retval.
-    // The event is named after the system call, not after the place it returns to.
-    const char* trap_name = info->trap->name;
     for (auto call = calls.rbegin(); call != std::make_reverse_iterator(outermost); call++)
     {
         // What was entered deeper in the stack and is still there did not return
         if (!is_returning(*call))
             continue;
-        info->trap->name = call->name;
-        plugin->print_sysret(drakvuf, info, call->num);
+        plugin->print_return(drakvuf, info, *call, info->regs->rax);
     }
-    info->trap->name = trap_name;
     calls.erase(outermost, calls.end());
 
     if (calls.empty())
@@ -342,21 +383,12 @@ event_response_t macos_syscalls::continued_cb(drakvuf_t drakvuf, drakvuf_trap_in
     bool mach = libhook::GetTrapParams<macos_syscall_data>(info)->mach;
     auto& calls = thread_calls->second;
 
-    // The result is the argument here
-    x86_registers_t regs = *info->regs;
-    regs.rax = regs.rdi & 0xffffffff;
-    auto event_regs = info->regs;
-    const char* trap_name = info->trap->name;
-    info->regs = &regs;
+    // What the handler would have returned is the argument here
     for (; !calls.empty(); calls.pop_back())
     {
-        if (calls.back().mach != mach)
-            continue;
-        info->trap->name = calls.back().name;
-        this->print_sysret(drakvuf, info, calls.back().num);
+        if (calls.back().mach == mach)
+            this->print_return(drakvuf, info, calls.back(), info->regs->rdi);
     }
-    info->trap->name = trap_name;
-    info->regs = event_regs;
 
     this->pending.erase(thread_calls);
     return VMI_EVENT_RESPONSE_NONE;
@@ -446,7 +478,7 @@ void macos_syscalls::expect_return(drakvuf_trap_info_t* info, const macos_syscal
 
     if (calls.size() >= MACOS_MAX_NESTED_CALLS)
         calls.erase(calls.begin());
-    calls.push_back({ params->num, params->mach, rsp, return_address, name });
+    calls.push_back({ params->num, params->mach, rsp, return_address, name, info->regs->rdx, params->wide_result });
 }
 
 macos_syscalls::~macos_syscalls()
@@ -491,10 +523,15 @@ bool macos_syscalls::port_receiver(drakvuf_t drakvuf, drakvuf_trap_info_t* info,
         if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &table) || !table)
             return false;
 
-        // A "kalloc array": the pointer carries the size of the array in the high bits, which every kernel address has set
+        // A "kalloc array": the pointer carries the size of the array in the high bits, which every kernel address has
+        // set. It is in bytes, or in pages when bit 47 is set. The name comes from the program, and may be anything.
+        uint64_t table_size = (table >> 48) << (table & (1ULL << 47) ? 12 : 0);
+        uint64_t entry = MACOS_MACH_PORT_INDEX(name) * this->ipc_entry_size;
+        if (entry + this->ipc_entry_size > table_size)
+            return false;
         table |= MACOS_MIN_KERNEL_ADDRESS;
 
-        ctx.addr = table + MACOS_MACH_PORT_INDEX(name) * this->ipc_entry_size + this->ipc_entry_ie_object;
+        ctx.addr = table + entry + this->ipc_entry_ie_object;
         if (VMI_FAILURE == vmi_read_addr(vmi, &ctx, &port) || port < MACOS_MIN_KERNEL_ADDRESS)
             return false;
 
@@ -1065,7 +1102,7 @@ event_response_t macos_syscalls::syscall_cb(drakvuf_t drakvuf, drakvuf_trap_info
     return VMI_EVENT_RESPONSE_NONE;
 }
 
-bool macos_syscalls::register_hook(const std::string& name, uint16_t number, bool mach, std::vector<macos_syscall_arg> args)
+bool macos_syscalls::register_hook(const std::string& name, uint16_t number, bool mach, bool wide_result, std::vector<macos_syscall_arg> args)
 {
     auto hook = createSyscallHook<macos_syscall_data>(name, &macos_syscalls::syscall_cb, name);
     if (!hook)
@@ -1077,6 +1114,7 @@ bool macos_syscalls::register_hook(const std::string& name, uint16_t number, boo
     auto params = libhook::GetTrapParams<macos_syscall_data>(hook->trap_);
     params->num = number;
     params->mach = mach;
+    params->wide_result = wide_result;
     params->mach_msg2 = mach && name == "mach_msg2_trap";
     params->args = std::move(args);
 
@@ -1122,6 +1160,7 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
     addr_t text_in_binary = 0;
     addr_t handler_offset = 0;
     addr_t narg_offset = 0;
+    addr_t return_type_offset = 0;
     size_t entry_size = 0;
 
     if (!drakvuf_get_kernel_symbol_va(drakvuf, layout.table, &table) ||
@@ -1136,9 +1175,13 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
         return false;
     }
 
+    // Without it the results are read as ints
+    bool has_return_type = !mach && drakvuf_get_kernel_struct_member_rva(drakvuf, layout.entry, "sy_return_type", &return_type_offset);
+
     struct table_entry
     {
         uint16_t number;
+        bool wide_result;
         std::string name;
         std::vector<macos_syscall_arg> args;
     };
@@ -1175,7 +1218,11 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
             if (!this->filter.empty() && !this->filter.count(it->second))
                 continue;
 
-            entries.push_back({ static_cast<uint16_t>(number), it->second, this->get_arguments(json, it->second, std::min<int16_t>(narg, 16)) });
+            uint32_t return_type = 0;
+            if (has_return_type && VMI_FAILURE == vmi_read_32_va(vmi, entry + return_type_offset, 0, &return_type))
+                return_type = 0;
+
+            entries.push_back({ static_cast<uint16_t>(number), return_type >= MACOS_SYSCALL_RET_OFF_T, it->second, this->get_arguments(json, it->second, std::min<int16_t>(narg, 16)) });
         }
     }
 
@@ -1183,7 +1230,7 @@ bool macos_syscalls::trap_table_entries(drakvuf_t drakvuf, bool mach)
     bool check = !entries.empty() || !this->filter.empty();
     for (auto& entry : entries)
     {
-        if (!this->register_hook(entry.name, entry.number, mach, std::move(entry.args)))
+        if (!this->register_hook(entry.name, entry.number, mach, entry.wide_result, std::move(entry.args)))
             check = false;
     }
 
