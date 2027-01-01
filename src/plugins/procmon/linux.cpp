@@ -553,6 +553,9 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
 {
     auto params = libhook::GetTrapParams<execve_data>(info);
 
+    // Removed on every way out
+    auto hook = this->ret_hooks.extract(make_hook_id(info, params->target_rsp));
+
     auto vmi = vmi_lock_guard(drakvuf);
     ACCESS_CONTEXT(ctx,
         .translate_mechanism = VMI_TM_PROCESS_DTB,
@@ -621,9 +624,6 @@ event_response_t linux_procmon::execve_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
 
     print_info(drakvuf, info, extra_args);
 
-    auto hookID = make_hook_id(info, params->target_rsp);
-    this->ret_hooks.erase(hookID);
-
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -664,7 +664,10 @@ event_response_t linux_procmon::execve_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     params->thread_name = thread_name ?: "";
     params->old_creds = get_current_credentials(drakvuf, info);
 
+    // Whichever thread replaces the program, it goes on under the TID of the first one
+    params->target_tid = static_cast<uint32_t>(info->proc_data.pid);
     auto hookID = make_hook_id(info, params->target_rsp);
+    hookID.first = (hookID.first & ~0xffffffffULL) | params->target_tid;
     this->ret_hooks[hookID] = std::move(hook);
 
     g_free(thread_name);
