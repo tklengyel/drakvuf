@@ -130,6 +130,8 @@ public:
             return wp->stop_impl();
         if (lp)
             return lp->stop_impl();
+        if (mp)
+            return mp->stop_impl();
         return pluginex::stop_impl();
     }
 };

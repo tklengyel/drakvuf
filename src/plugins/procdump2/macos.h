@@ -115,6 +115,7 @@
 
 #include "plugins/plugins_ex.h"
 #include "helpers/exclude_matcher.h"
+#include "helpers/macos_process.h"
 #include "private2.h"
 #include "writer.h"
 
@@ -154,6 +155,8 @@ public:
 
 private:
     std::unique_ptr<libhook::SyscallHook> exit_hook;
+    std::unique_ptr<libhook::SyscallHook> proc_exit_hook;
+    macos_process_end process_end;
 
     const std::filesystem::path procdump_dir;
     dump_compression_t const dump_compression;
@@ -185,7 +188,9 @@ private:
     void dump_process(addr_t process_base, bool on_exit);
     void print_result(addr_t process_base, const proc_data_t& data, bool on_exit, uint64_t idx, uint64_t size, const char* status);
 
+    void dump_ending_process(drakvuf_trap_info_t* info, addr_t process);
     event_response_t exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+    event_response_t proc_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
 };
 
 #endif // PROCDUMP2_MACOS_H

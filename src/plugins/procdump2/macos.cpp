@@ -338,7 +338,7 @@ std::vector<macos_memory_run> macos_procdump::memory_runs(vmi_instance_t vmi, ad
             break;
     }
 
-    *truncated = seen < nentries || lookups >= MACOS_MAX_LOOKUPS || runs.size() >= MACOS_MAX_RUNS;
+    *truncated = entry != head || lookups >= MACOS_MAX_LOOKUPS || runs.size() >= MACOS_MAX_RUNS;
     return runs;
 }
 
@@ -584,25 +584,43 @@ void macos_procdump::dump_process(addr_t process_base, bool on_exit)
     g_free(const_cast<char*>(data.name));
 }
 
+void macos_procdump::dump_ending_process(drakvuf_trap_info_t* info, addr_t process)
+{
+    vmi_pid_t pid = info->proc_data.pid;
+    if (process != info->proc_data.base_addr)
+        drakvuf_get_process_pid(drakvuf, process, &pid);
+
+    if (process && !this->finished.count({ pid, process }))
+        this->dump_process(process, true);
+}
+
 event_response_t macos_procdump::exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /*
     int exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate, boolean_t perf_notify,
         int jetsam_flags, struct os_reason *exit_reason)
 
-    Every termination goes through it, while the memory of the process is still whole.
+    exit(), a fatal signal, a memory-pressure kill: the memory of the process is still whole.
+    The child of a posix_spawn() that fails has none.
     */
     addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
-    vmi_pid_t pid = info->proc_data.pid;
+    if (process && this->process_end.never_ran(drakvuf, info, process))
+        return VMI_EVENT_RESPONSE_NONE;
 
-    if (!process)
-        process = info->proc_data.base_addr;
-    else if (process != info->proc_data.base_addr)
-        drakvuf_get_process_pid(drakvuf, process, &pid);
+    this->dump_ending_process(info, process ?: info->proc_data.base_addr);
+    return VMI_EVENT_RESPONSE_NONE;
+}
 
-    if (process && !this->finished.count({ pid, process }))
-        this->dump_process(process, true);
+event_response_t macos_procdump::proc_exit_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
+{
+    /*
+    void proc_exit(proc_t p)
 
+    The last thread of the process has ended. Here too the memory is still whole.
+    */
+    addr_t process = drakvuf_get_function_argument(drakvuf, info, 1);
+    if (process && this->process_end.ends_unannounced(drakvuf, info, process))
+        this->dump_ending_process(info, process);
     return VMI_EVENT_RESPONSE_NONE;
 }
 
@@ -659,6 +677,11 @@ macos_procdump::macos_procdump(drakvuf_t drakvuf, const procdump2_config* config
         PRINT_DEBUG("[PROCDUMP] Failed to hook exit_with_reason\n");
         throw -1;
     }
+
+    if (this->process_end.init(drakvuf))
+        proc_exit_hook = createSyscallHook("proc_exit", &macos_procdump::proc_exit_cb);
+    if (!proc_exit_hook)
+        PRINT_DEBUG("[PROCDUMP] Failed to hook proc_exit: a process ended by its last thread will not be dumped\n");
 }
 
 bool macos_procdump::stop_impl()
