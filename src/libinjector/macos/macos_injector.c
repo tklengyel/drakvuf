@@ -499,7 +499,8 @@ static event_response_t exec_ret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info
 {
     macos_injector_t* injector = info->trap->data;
 
-    if ( info->proc_data.pid != injector->child_pid && info->proc_data.ppid != injector->target_pid )
+    /* Another child of the target may start a program at the same time */
+    if ( injector->child_pid ? info->proc_data.pid != injector->child_pid : info->proc_data.ppid != injector->target_pid )
         return VMI_EVENT_RESPONSE_NONE;
     if ( !injector->exec_issued || injector->child_done )
         return VMI_EVENT_RESPONSE_NONE;

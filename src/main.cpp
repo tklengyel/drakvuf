@@ -232,6 +232,7 @@ static void print_usage()
         "\t --exit-injection-thread   Exit injection thread after process injection complete\n"
         "\t -m <inject_method>        The injection method: [WIN]  : createproc, shellexec, shellcode, doppelganging\n"
         "\t                                               : [LINUX]: execproc -> execlp(), linuxshellcode \n"
+        "\t                                               : [MACOS]: execproc\n"
         "\t --write-file <src> <dst>  Copy host file <src> into running VM's path <dst> (writefile injection method)\n"
         "\t                           Can be used multiple times to copy multiple files\n"
         "\t --write-file-timeout <seconds>\n"
