@@ -275,18 +275,34 @@ struct __attribute__ ((packed, aligned(4))) mdmp_string
 {
     uint32_t length;
     // To simplify coding replace variable length array with fixed sized
-    array<wchar_t, MDMP_STRING_MAX_LENGTH> buffer;
+    array<uint16_t, MDMP_STRING_MAX_LENGTH> buffer;
 
-    mdmp_string(wstring& service_pack)
+    // MINIDUMP_STRING is UTF-16LE, and its length is in bytes without the terminating null
+    mdmp_string(const wstring& service_pack)
         : length(0)
-        , buffer{0}
+        , buffer{}
     {
-        if (service_pack.size() >= MDMP_STRING_MAX_LENGTH)
-            return;
+        size_t units = 0;
+        for (uint32_t code_point : service_pack)
+        {
+            bool surrogates = code_point > 0xffff;
+            if (units + (surrogates ? 2 : 1) >= buffer.size())
+            {
+                // Too long: store an empty string
+                buffer.fill(0);
+                return;
+            }
 
-        length = service_pack.size();
-        for (uint32_t i = 0; i < length; ++i)
-            buffer[i] = service_pack[i];
+            if (surrogates)
+            {
+                code_point -= 0x10000;
+                buffer[units++] = 0xd800 | (code_point >> 10);
+                buffer[units++] = 0xdc00 | (code_point & 0x3ff);
+            }
+            else
+                buffer[units++] = code_point;
+        }
+        length = units * sizeof(uint16_t);
     }
 };
 

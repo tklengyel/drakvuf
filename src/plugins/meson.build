@@ -387,6 +387,15 @@ if check.found()
     )
     test('output_format_check', output_format_check)
 
+    minidump_check = executable('minidump_check',
+        sources : 'procdump/check.cpp',
+        include_directories : incdir,
+        dependencies : [deps, check],
+        link_with : libdrakvuf,
+        install : false
+    )
+    test('minidump_check', minidump_check)
+
     if meson.version().version_compare('>=1.1.0')
         plugin_utils_o = drakvuf_plugins.extract_objects('plugin_utils.cpp')
         plugin_utils_dep = declare_dependency(objects: plugin_utils_o)
