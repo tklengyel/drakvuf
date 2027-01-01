@@ -186,6 +186,9 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
 
     g_slist_free(drakvuf->ignored_processes);
     drakvuf->ignored_processes = NULL;
+    if (drakvuf->context_followed)
+        g_hash_table_destroy(drakvuf->context_followed);
+    drakvuf->context_followed = NULL;
     g_free(drakvuf->offsets);
     drakvuf->offsets = NULL;
     g_free(drakvuf->bitfields);

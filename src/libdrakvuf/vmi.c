@@ -2602,6 +2602,20 @@ static event_response_t context_switch_cb(vmi_instance_t vmi, vmi_event_t* event
 /* MSR_KERNEL_GS_BASE: in the kernel, where xnu keeps the user thread pointer of the running thread */
 #define MACOS_MSR_KERNEL_GS_BASE 0xC0000102
 
+/* The guest is paused */
+static void unwatch_context_switches(drakvuf_t drakvuf)
+{
+    if ( drakvuf->os != VMI_OS_OSX || !drakvuf->enable_cr3_based_interception )
+        return;
+
+    /* LibVMI does not answer an event it no longer knows, and the vCPU would wait for good */
+    vmi_events_listen(drakvuf->vmi, 0);
+
+    if ( VMI_FAILURE == vmi_clear_event(drakvuf->vmi, &drakvuf->context_switch_event, NULL) )
+        fprintf(stderr, "Failed to stop watching thread switches\n");
+    drakvuf->enable_cr3_based_interception = false;
+}
+
 static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
 {
     bool toggle = !drakvuf->context_filter_only;
@@ -2642,10 +2656,10 @@ static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
     {
         if ( drakvuf->enable_cr3_based_interception )
         {
-            vmi_clear_event(drakvuf->vmi, &drakvuf->context_switch_event, NULL);
+            unwatch_context_switches(drakvuf);
             vmi_slat_switch(drakvuf->vmi, drakvuf->altp2m_idx);
-            drakvuf->enable_cr3_based_interception = false;
         }
+        g_hash_table_remove_all(drakvuf->context_followed);
         drakvuf->context_filter_only = false;
     }
 
@@ -2931,6 +2945,8 @@ void close_vmi(drakvuf_t drakvuf)
     {
         // clear the ring
         vmi_events_listen(drakvuf->vmi, 0);
+
+        unwatch_context_switches(drakvuf);
 
         if (VMI_FAILURE == vmi_slat_switch(drakvuf->vmi, 0))
             fprintf(stderr, "Failed to switch on default view\n");
