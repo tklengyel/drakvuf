@@ -144,7 +144,14 @@ Plugin* GetTrapPlugin(const drakvuf_trap_info_t* info)
 
 inline std::pair<uint64_t, addr_t> make_hook_id(const drakvuf_trap_info_t* info, addr_t target_rsp)
 {
-    uint64_t u64_pid = info->attached_proc_data.pid;
-    uint64_t u64_tid = info->attached_proc_data.tid;
+    /*
+     * Only the Windows backend fills attached_proc_data. Without it the id would be target_rsp alone, which is the
+     * return address on Linux and macOS (see linux_set_return_context and macos_set_return_context): the same for
+     * every thread inside the function, so a second thread entering it would replace, and destroy, the return hook
+     * of the first.
+     */
+    const proc_data_t& data = info->attached_proc_data.tid ? info->attached_proc_data : info->proc_data;
+    uint64_t u64_pid = static_cast<uint32_t>(data.pid);
+    uint64_t u64_tid = data.tid;
     return std::make_pair((u64_pid << 32) | u64_tid, target_rsp);
 }

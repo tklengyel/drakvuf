@@ -910,10 +910,52 @@ static void on_dll_hooked(drakvuf_t drakvuf, const dll_view_t* dll, const std::v
     PRINT_DEBUG("[SOCKETMON] DLL hooked - done\n");
 }
 
+typedef event_response_t (*tcpe_cb_t)(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
+
+static tcpe_cb_t select_tcpe_cb(page_mode_t pm, const win_build_info_t& build)
+{
+    tcpe_cb_t tcpe_cb = tcp_tcb_cb;
+
+    if (pm == VMI_PM_IA32E)
+    {
+        switch (build.version)
+        {
+            case VMI_OS_WINDOWS_8:
+                // Tested on Windows 8.1 update 1 x64
+                tcpe_cb = tcpe_win81_x64_cb;
+                break;
+            case VMI_OS_WINDOWS_10:
+                if (build.buildnumber < 17134)
+                    // Tested on Windows 10 x64 before 1803 and on WinServ 2016-1198
+                    tcpe_cb = tcpe_win10_x64_cb;
+                break;
+            case VMI_OS_WINDOWS_7:
+                break;
+            default:
+                PRINT_DEBUG("Socketmon plugin is not supported on %d %d", build.version, build.buildnumber);
+                throw -1;
+                break;
+        }
+    }
+    else
+    {
+        // Tested on Windows 7 SP1 x86
+        tcpe_cb = tcpe_x86_cb;
+    }
+
+    return tcpe_cb;
+}
+
 socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_format_t output)
     : format{output}
     , drakvuf{drakvuf_}
 {
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        this->macos = std::make_unique<macos_socketmon>(drakvuf, output);
+        return;
+    }
+
     if (!drakvuf_are_userhooks_supported(drakvuf))
     {
         PRINT_DEBUG("[SOCKETMON] Usermode hooking not supported.\n");
@@ -971,34 +1013,7 @@ socketmon::socketmon(drakvuf_t drakvuf_, const socketmon_config* c, output_forma
         throw -1;
     }
 
-    event_response_t(*tcpe_cb)( drakvuf_t drakvuf, drakvuf_trap_info_t* info ) = tcp_tcb_cb;
-
-    if (pm == VMI_PM_IA32E)
-    {
-        switch (this->build.version)
-        {
-            case VMI_OS_WINDOWS_8:
-                // Tested on Windows 8.1 update 1 x64
-                tcpe_cb = tcpe_win81_x64_cb;
-                break;
-            case VMI_OS_WINDOWS_10:
-                if (this->build.buildnumber < 17134)
-                    // Tested on Windows 10 x64 before 1803 and on WinServ 2016-1198
-                    tcpe_cb = tcpe_win10_x64_cb;
-                break;
-            case VMI_OS_WINDOWS_7:
-                break;
-            default:
-                PRINT_DEBUG("Socketmon plugin is not supported on %d %d", this->build.version, this->build.buildnumber);
-                throw -1;
-                break;
-        }
-    }
-    else
-    {
-        // Tested on Windows 7 SP1 x86
-        tcpe_cb = tcpe_x86_cb;
-    }
+    tcpe_cb_t tcpe_cb = select_tcpe_cb(this->pm, this->build);
 
     auto tcp_hook = tcpe_cb == tcp_tcb_cb ? "TcpCreateAndConnectTcbRateLimitComplete" : "TcpCreateAndConnectTcbComplete";
 
@@ -1013,6 +1028,9 @@ socketmon::~socketmon()
 
 bool socketmon::stop_impl()
 {
+    if (this->macos)
+        return this->macos->stop();
+
     drakvuf_remove_trap(drakvuf, &this->tcpip_trap[0], nullptr);
     drakvuf_remove_trap(drakvuf, &this->tcpip_trap[1], nullptr);
     return drakvuf_stop_userhooks(drakvuf);

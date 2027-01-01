@@ -322,6 +322,18 @@ event_response_t linux_syscalls::linux_ret_cb(drakvuf_t drakvuf, drakvuf_trap_in
     return VMI_EVENT_RESPONSE_NONE;
 }
 
+/* The hook of a return that never comes would stay until the end */
+static bool is_return_expected(const drakvuf_trap_info_t* info, const syscall_t* sc)
+{
+    // The thread ends there
+    if (!strcmp(sc->name, "exit") || !strcmp(sc->name, "exit_group"))
+        return false;
+
+    // The thread that replaces the program goes on under the TID of the first one
+    bool is_exec = !strcmp(sc->name, "execve") || !strcmp(sc->name, "execveat");
+    return !is_exec || info->proc_data.tid == static_cast<uint32_t>(info->proc_data.pid);
+}
+
 event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     addr_t pt_regs_addr = 0;
@@ -336,7 +348,7 @@ event_response_t linux_syscalls::linux_cb(drakvuf_t drakvuf, drakvuf_trap_info_t
     auto arguments = build_arguments_buffer(drakvuf, info, pt_regs_addr, nr);
     this->print_syscall(drakvuf, info, arguments);
 
-    if (this->disable_sysret)
+    if (this->disable_sysret || !is_return_expected(info, libhook::GetTrapParams<linux_syscall_data>(info)->sc))
         return VMI_EVENT_RESPONSE_NONE;
 
     auto hook = this->createReturnHook<linux_syscall_data>(info, &linux_syscalls::linux_ret_cb, info->trap->name);

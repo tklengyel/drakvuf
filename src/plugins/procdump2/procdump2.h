@@ -108,6 +108,7 @@
 #include "plugins/plugins_ex.h"
 #include "win.h"
 #include "linux.h"
+#include "macos.h"
 #include "private2.h"
 
 #include <memory>
@@ -117,6 +118,7 @@ class procdump2 : public pluginex
 public:
     std::unique_ptr<win_procdump2> wp;
     std::unique_ptr<linux_procdump> lp;
+    std::unique_ptr<macos_procdump> mp;
 
     procdump2(drakvuf_t drakvuf, const procdump2_config* config, output_format_t output);
     ~procdump2() = default;

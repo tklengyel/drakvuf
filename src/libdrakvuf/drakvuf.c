@@ -186,6 +186,13 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
 
     g_slist_free(drakvuf->ignored_processes);
     drakvuf->ignored_processes = NULL;
+    if (drakvuf->context_followed)
+        g_hash_table_destroy(drakvuf->context_followed);
+    drakvuf->context_followed = NULL;
+
+    if (drakvuf->macos_path_cache)
+        g_hash_table_destroy(drakvuf->macos_path_cache);
+    drakvuf->macos_path_cache = NULL;
     g_free(drakvuf->offsets);
     drakvuf->offsets = NULL;
     g_free(drakvuf->bitfields);
@@ -337,9 +344,12 @@ static bool _drakvuf_init_os(drakvuf_t drakvuf)
             if ( !set_os_linux(drakvuf) )
                 drakvuf->os = VMI_OS_UNKNOWN;
             break;
+        case VMI_OS_OSX:
+            if ( !set_os_macos(drakvuf) )
+                drakvuf->os = VMI_OS_UNKNOWN;
+            break;
         case VMI_OS_UNKNOWN: /* fall-through */
         case VMI_OS_FREEBSD: /* fall-through */
-        case VMI_OS_OSX: /* fall-through */
         default:
             break;
     }
@@ -861,6 +871,34 @@ bool drakvuf_get_process_data(drakvuf_t drakvuf, addr_t process_base, proc_data_
     return success;
 }
 
+/*
+ * A string of the guest, cut at max characters. vmi_read_str() goes on until it finds a NUL, and
+ * the guest decides where that is: a process can put gigabytes behind the path it gives to open().
+ */
+char* read_str_bounded(vmi_instance_t vmi, const access_context_t* ctx, size_t max)
+{
+    access_context_t _ctx = *ctx;
+    char buffer[VMI_PS_4KB];
+    GString* str = NULL;
+
+    // Page by page: the string may end right before a page that is not mapped
+    while ( !str || str->len < max )
+    {
+        size_t chunk = MIN(VMI_PS_4KB - (_ctx.addr & (VMI_PS_4KB - 1)), max - (str ? str->len : 0));
+        if ( VMI_FAILURE == vmi_read(vmi, &_ctx, chunk, buffer, NULL) )
+            break;
+
+        size_t len = strnlen(buffer, chunk);
+        str = str ?: g_string_new(NULL);
+        g_string_append_len(str, buffer, len);
+        if ( len < chunk )
+            break;
+        _ctx.addr += len;
+    }
+
+    return str ? g_string_free(str, FALSE) : NULL;
+}
+
 char* drakvuf_read_ascii_str(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t addr)
 {
     drakvuf_lock_and_get_vmi(drakvuf);
@@ -871,7 +909,7 @@ char* drakvuf_read_ascii_str(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_
         .addr = addr
     );
 
-    char* ret = vmi_read_str(drakvuf->vmi, &ctx);
+    char* ret = read_str_bounded(drakvuf->vmi, &ctx, DRAKVUF_MAX_STRING);
 
     drakvuf_release_vmi(drakvuf);
 
@@ -1753,5 +1791,52 @@ void drakvuf_intercept_process_add(drakvuf_t drakvuf, char* process_name, vmi_pi
 
 bool drakvuf_is_ignored_process(drakvuf_t drakvuf, vmi_pid_t pid)
 {
+    if ( drakvuf->context_filter_only && !g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(pid)) )
+        return true;
+
     return g_slist_find(drakvuf->ignored_processes, GUINT_TO_POINTER(pid)) != NULL;
+}
+
+/*
+ * With the list of processes used as a filter, a process is followed when the list selects
+ * it, by name (its path or the last part of it) or by PID, or when its parent is followed:
+ * what a traced program starts is traced too. Returns whether the process is followed.
+ */
+bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* proc_data)
+{
+    if ( !drakvuf->context_filter_only || proc_data->pid <= 0 )
+        return false;
+
+    if ( g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid)) )
+        return true;
+
+    bool followed = g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->ppid));
+    const char* name = proc_data->name ? proc_data->name : "";
+    const char* base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+
+    for (GSList* loop = drakvuf->context_switch_intercept_processes; loop && !followed; loop = loop->next)
+    {
+        intercept_process_t* process = (intercept_process_t*)loop->data;
+        bool same_name = process->name && (!strcmp(process->name, name) || !strcmp(process->name, base));
+        bool same_pid = process->pid == proc_data->pid;
+
+        switch (process->strict)
+        {
+            case MATCH_NAME:
+                followed = same_name;
+                break;
+            case MATCH_PID:
+                followed = same_pid;
+                break;
+            case MATCH_PID_NAME:
+                followed = same_name && same_pid;
+                break;
+        }
+    }
+
+    if ( followed )
+        g_hash_table_add(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid));
+
+    return followed;
 }

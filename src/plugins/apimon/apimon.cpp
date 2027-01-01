@@ -393,6 +393,12 @@ std::optional<std::string> apimon::resolve_module(drakvuf_t drakvuf, addr_t proc
 apimon::apimon(drakvuf_t drakvuf, const apimon_config* c, output_format_t output)
     : pluginex(drakvuf, output)
 {
+    if (drakvuf_get_os_type(drakvuf) == VMI_OS_OSX)
+    {
+        this->macos = std::make_unique<macos_apimon>(drakvuf, c, output);
+        return;
+    }
+
     if (!drakvuf_are_userhooks_supported(drakvuf))
     {
         PRINT_DEBUG("[APIMON] Usermode hooking not supported.\n");
@@ -434,6 +440,9 @@ apimon::apimon(drakvuf_t drakvuf, const apimon_config* c, output_format_t output
 
 bool apimon::stop_impl()
 {
+    if (this->macos)
+        return this->macos->stop() && pluginex::stop_impl();
+
     return drakvuf_stop_userhooks(drakvuf) && pluginex::stop_impl();
 }
 

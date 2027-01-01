@@ -106,6 +106,7 @@
 
 #include "plugins/plugins_ex.h"
 #include "linux.h"
+#include "macos.h"
 
 #include <memory>
 
@@ -118,6 +119,7 @@ class rebootmon : public pluginex
 {
 public:
     std::unique_ptr<linux_rebootmon> l_impl;
+    std::unique_ptr<macos_rebootmon> m_impl;
 
     rebootmon(drakvuf_t drakvuf, const rebootmon_config* c, output_format_t output);
     ~rebootmon() = default;

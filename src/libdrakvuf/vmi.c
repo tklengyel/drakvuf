@@ -699,6 +699,14 @@ static void fill_event_proc_data(drakvuf_t drakvuf, drakvuf_trap_info_t* trap_in
         attached_proc_data->tid = thread_id;
     }
 
+    /*
+     * On a macOS guest with a list of processes to follow: this event tells which process the
+     * vCPU runs, and so which view it goes back to once the event is handled. A kernel thread
+     * (PID 0) tells nothing: it runs between two user threads without the switch being seen.
+     */
+    if ( drakvuf->context_filter_only && proc_data->pid > 0 && trap_info->vcpu < MAX_DRAKVUF_VCPU )
+        drakvuf->vcpu_monitor[trap_info->vcpu] = drakvuf_context_filter_update(drakvuf, proc_data);
+
     trap_info->timestamp = g_get_real_time();
     copy_proc_data_from_priv(&trap_info->proc_data, proc_data);
     copy_proc_data_from_priv(&trap_info->attached_proc_data, attached_proc_data);
@@ -2578,8 +2586,94 @@ void drakvuf_loop(drakvuf_t drakvuf, bool (*is_interrupted)(drakvuf_t, void*), v
     PRINT_DEBUG("DRAKVUF polling loop finished\n");
 }
 
+/* xnu is switching this vCPU to another thread: breakpoints are needed until its process is known */
+static event_response_t context_switch_cb(vmi_instance_t vmi, vmi_event_t* event)
+{
+    UNUSED(vmi);
+    drakvuf_t drakvuf = (drakvuf_t)event->data;
+
+    if ( event->vcpu_id < MAX_DRAKVUF_VCPU )
+        drakvuf->vcpu_monitor[event->vcpu_id] = true;
+
+    event->slat_id = drakvuf->altp2m_idx;
+    return VMI_EVENT_RESPONSE_SLAT_ID;
+}
+
+/* MSR_KERNEL_GS_BASE: in the kernel, where xnu keeps the user thread pointer of the running thread */
+#define MACOS_MSR_KERNEL_GS_BASE 0xC0000102
+
+/* The guest is paused */
+static void unwatch_context_switches(drakvuf_t drakvuf)
+{
+    if ( drakvuf->os != VMI_OS_OSX || !drakvuf->enable_cr3_based_interception )
+        return;
+
+    /* LibVMI does not answer an event it no longer knows, and the vCPU would wait for good */
+    vmi_events_listen(drakvuf->vmi, 0);
+
+    if ( VMI_FAILURE == vmi_clear_event(drakvuf->vmi, &drakvuf->context_switch_event, NULL) )
+        fprintf(stderr, "Failed to stop watching thread switches\n");
+    drakvuf->enable_cr3_based_interception = false;
+}
+
+static void toggle_context_based_interception_macos(drakvuf_t drakvuf)
+{
+    bool toggle = !drakvuf->context_filter_only;
+    drakvuf_pause(drakvuf);
+
+    if ( toggle )
+    {
+        if ( !drakvuf->context_followed )
+            drakvuf->context_followed = g_hash_table_new(g_direct_hash, g_direct_equal);
+
+        drakvuf->context_switch_event.version = VMI_EVENTS_VERSION;
+        drakvuf->context_switch_event.type = VMI_EVENT_REGISTER;
+        drakvuf->context_switch_event.reg_event.reg = MSR_ANY;
+        drakvuf->context_switch_event.reg_event.msr = MACOS_MSR_KERNEL_GS_BASE;
+        drakvuf->context_switch_event.reg_event.in_access = VMI_REGACCESS_W;
+        drakvuf->context_switch_event.data = drakvuf;
+        drakvuf->context_switch_event.callback = context_switch_cb;
+
+        drakvuf->context_filter_only = true;
+
+        /*
+         * Without the event the processes are still filtered, every vCPU staying on the view
+         * with breakpoints. With it the vCPUs start without breakpoints and get them back
+         * one thread switch at a time; enable_cr3_based_interception is what makes the
+         * handlers put a vCPU back on the view its vcpu_monitor flag asks for.
+         */
+        if ( VMI_SUCCESS == vmi_register_event(drakvuf->vmi, &drakvuf->context_switch_event) )
+        {
+            if ( VMI_SUCCESS == vmi_slat_switch(drakvuf->vmi, drakvuf->altp2m_idrx) )
+                drakvuf->enable_cr3_based_interception = true;
+            else
+                vmi_clear_event(drakvuf->vmi, &drakvuf->context_switch_event, NULL);
+        }
+        else
+            PRINT_DEBUG("Failed to watch thread switches: processes are filtered, not skipped\n");
+    }
+    else
+    {
+        if ( drakvuf->enable_cr3_based_interception )
+        {
+            unwatch_context_switches(drakvuf);
+            vmi_slat_switch(drakvuf->vmi, drakvuf->altp2m_idx);
+        }
+        g_hash_table_remove_all(drakvuf->context_followed);
+        drakvuf->context_filter_only = false;
+    }
+
+    drakvuf_resume(drakvuf);
+}
+
 void drakvuf_toggle_context_based_interception(drakvuf_t drakvuf)
 {
+    if ( drakvuf->os == VMI_OS_OSX )
+    {
+        toggle_context_based_interception_macos(drakvuf);
+        return;
+    }
+
     bool toggle = !drakvuf->enable_cr3_based_interception;
     status_t status;
     drakvuf_pause(drakvuf);
@@ -2851,6 +2945,8 @@ void close_vmi(drakvuf_t drakvuf)
     {
         // clear the ring
         vmi_events_listen(drakvuf->vmi, 0);
+
+        unwatch_context_switches(drakvuf);
 
         if (VMI_FAILURE == vmi_slat_switch(drakvuf->vmi, 0))
             fprintf(stderr, "Failed to switch on default view\n");

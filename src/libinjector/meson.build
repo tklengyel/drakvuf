@@ -1,6 +1,7 @@
 libinjector_h = include_directories(
     '..', '../..',
     'linux', 'linux/methods',
+    'macos',
     'win', 'win/methods'
 )
 libinjector = static_library('injector',
@@ -26,6 +27,7 @@ libinjector = static_library('injector',
     'linux/methods/linux_read_file.c',
     'linux/methods/linux_shellcode.c',
     'linux/methods/linux_write_file.c',
+    'macos/macos_injector.c',
 
     dependencies : deps,
     include_directories : libinjector_h,

@@ -108,6 +108,7 @@
 #include "plugins/plugins_ex.h"
 #include "win.h"
 #include "linux.h"
+#include "macos.h"
 
 #include <memory>
 
@@ -116,6 +117,7 @@ class filetracer : public pluginex
 public:
     std::unique_ptr<win_filetracer> wf;
     std::unique_ptr<linux_filetracer> lf;
+    std::unique_ptr<macos_filetracer> mf;
 
     filetracer(drakvuf_t drakvuf, const filetracer_config* config, output_format_t output);
     ~filetracer() = default;
