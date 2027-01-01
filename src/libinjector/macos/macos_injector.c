@@ -146,6 +146,8 @@
 
 /* <sys/syscall.h>, with the class of BSD system calls in the high byte */
 #define MACOS_SYSCALL_CLASS_UNIX 0x2000000
+#define MACOS_SYSCALL_CLASS_MASK 0xff000000
+#define MACOS_SYS_SYSCALL (MACOS_SYSCALL_CLASS_UNIX | 0)    /* the number of the real one is the first argument */
 #define MACOS_SYS_EXIT   (MACOS_SYSCALL_CLASS_UNIX | 1)
 #define MACOS_SYS_FORK   (MACOS_SYSCALL_CLASS_UNIX | 2)
 #define MACOS_SYS_READ   (MACOS_SYSCALL_CLASS_UNIX | 3)
@@ -155,6 +157,7 @@
 #define MACOS_SYS_SIGACTION   (MACOS_SYSCALL_CLASS_UNIX | 46)
 #define MACOS_SYS_SIGPROCMASK (MACOS_SYSCALL_CLASS_UNIX | 48)
 #define MACOS_SYS_EXECVE (MACOS_SYSCALL_CLASS_UNIX | 59)
+#define MACOS_SYS_VFORK  (MACOS_SYSCALL_CLASS_UNIX | 66)
 
 /* A system call reports an error with the carry flag, the errno in RAX */
 #define X86_EFLAGS_CF 0x1
@@ -798,9 +801,10 @@ static event_response_t forked_parent(macos_injector_t* injector, drakvuf_trap_i
 /* In the child of fork(): execve() the program, or exit() if execve() came back */
 static event_response_t forked_child(macos_injector_t* injector, drakvuf_trap_info_t* info)
 {
-    /* In the child fork() returns with RDX set to 1, and the child has a single thread: this one */
+    /* In the child fork() returns its own PID, with RDX set to 1, and the child has a single thread: this one */
+    bool is_new = info->regs->rdx == 1 && info->regs->rax == (uint64_t)info->proc_data.pid;
     bool is_child = info->proc_data.pid != injector->target_pid && info->proc_data.ppid == injector->target_pid &&
-        (injector->child_pid ? info->proc_data.pid == injector->child_pid : info->regs->rdx == 1);
+        (injector->child_pid ? info->proc_data.pid == injector->child_pid : is_new);
     if ( !is_child || injector->child_done )
         return VMI_EVENT_RESPONSE_NONE;
 
@@ -993,6 +997,19 @@ static event_response_t wake_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return VMI_EVENT_RESPONSE_NONE;
 }
 
+/*
+ * The child of a fork() the target makes by itself comes back where its parent does: nothing would tell it from
+ * the child of the injection.
+ */
+static bool is_fork(const x86_registers_t* regs)
+{
+    uint32_t number = regs->rax;
+    if ( number == MACOS_SYS_SYSCALL )
+        number = MACOS_SYSCALL_CLASS_UNIX | ((uint32_t)regs->rdi & ~MACOS_SYSCALL_CLASS_MASK);
+
+    return number == MACOS_SYS_FORK || number == MACOS_SYS_VFORK;
+}
+
 static event_response_t syscall_entry_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     macos_injector_t* injector = info->trap->data;
@@ -1014,6 +1031,8 @@ static event_response_t syscall_entry_cb(drakvuf_t drakvuf, drakvuf_trap_info_t*
     if ( injector->step != MACOS_INJECT_WAIT_THREAD )
         return VMI_EVENT_RESPONSE_NONE;
     if ( injector->target_tid && info->proc_data.tid != injector->target_tid )
+        return VMI_EVENT_RESPONSE_NONE;
+    if ( is_fork(info->regs) )
         return VMI_EVENT_RESPONSE_NONE;
 
     /* SYSCALL has put the address of the next instruction in RCX; the page table is still the thread's own */
