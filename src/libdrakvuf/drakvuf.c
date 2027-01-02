@@ -111,6 +111,7 @@
 #include "libdrakvuf.h"
 #include "private.h"
 #include "json-profile.h"
+#include "macos.h"
 
 #ifdef DRAKVUF_DEBUG
 bool verbose = 0;
@@ -189,6 +190,12 @@ void drakvuf_close(drakvuf_t drakvuf, const bool pause)
     if (drakvuf->context_followed)
         g_hash_table_destroy(drakvuf->context_followed);
     drakvuf->context_followed = NULL;
+    if (drakvuf->context_followed_ids)
+        g_hash_table_destroy(drakvuf->context_followed_ids);
+    drakvuf->context_followed_ids = NULL;
+    if (drakvuf->context_threads)
+        g_hash_table_destroy(drakvuf->context_threads);
+    drakvuf->context_threads = NULL;
 
     if (drakvuf->macos_path_cache)
         g_hash_table_destroy(drakvuf->macos_path_cache);
@@ -543,7 +550,7 @@ static bool inject_trap_reg(drakvuf_t drakvuf, drakvuf_trap_t* trap)
 {
     if (CR3 == trap->regaccess.type)
     {
-        if ( !drakvuf->cr3 && !drakvuf->enable_cr3_based_interception && !control_cr3_trap(drakvuf, 1) )
+        if ( !drakvuf->cr3 && !is_cr3_intercepted(drakvuf) && !control_cr3_trap(drakvuf, 1) )
             return 0;
 
         drakvuf->cr3 = g_slist_prepend(drakvuf->cr3, trap);
@@ -1807,10 +1814,16 @@ bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* pr
     if ( !drakvuf->context_filter_only || proc_data->pid <= 0 )
         return false;
 
-    if ( g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid)) )
+    // The PID alone may be that of a followed process that has ended, and the parent may have ended before
+    uint64_t id = 0;
+    uint64_t parent_id = 0;
+    if ( !macos_get_process_unique_ids(drakvuf, proc_data->base_addr, &id, &parent_id) )
+        return g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid));
+
+    if ( id && g_hash_table_lookup(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid)) == GSIZE_TO_POINTER(id) )
         return true;
 
-    bool followed = g_hash_table_contains(drakvuf->context_followed, GINT_TO_POINTER(proc_data->ppid));
+    bool followed = g_hash_table_contains(drakvuf->context_followed_ids, GSIZE_TO_POINTER(parent_id));
     const char* name = proc_data->name ? proc_data->name : "";
     const char* base = strrchr(name, '/');
     base = base ? base + 1 : name;
@@ -1835,8 +1848,16 @@ bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* pr
         }
     }
 
-    if ( followed )
-        g_hash_table_add(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid));
+    if ( !followed )
+    {
+        g_hash_table_remove(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid));
+        return false;
+    }
+
+    // Past the bound a process is still followed, and no longer what it starts
+    g_hash_table_insert(drakvuf->context_followed, GINT_TO_POINTER(proc_data->pid), GSIZE_TO_POINTER(id));
+    if ( g_hash_table_size(drakvuf->context_followed_ids) < MAX_FOLLOWED_PROCESSES )
+        g_hash_table_add(drakvuf->context_followed_ids, GSIZE_TO_POINTER(id));
 
     return followed;
 }

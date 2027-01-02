@@ -124,6 +124,7 @@ struct macos_syscall_data : PluginResult
         , num()
         , mach()
         , mach_msg2()
+        , wide_result()
         , args()
     {
     }
@@ -131,6 +132,7 @@ struct macos_syscall_data : PluginResult
     uint16_t num;
     bool mach;      // a Mach trap rather than a BSD system call
     bool mach_msg2; // the Mach trap that sends and receives messages
+    bool wide_result;   // a BSD system call whose result is a 64-bit value and not two ints
     std::vector<macos_syscall_arg> args;
 };
 
@@ -142,6 +144,8 @@ struct macos_pending_call
     addr_t rsp;             // the stack pointer once the handler has returned
     addr_t return_address;
     const char* name;       // of the handler, owned by its hook
+    addr_t result;          // where a BSD handler stores the result of the system call
+    bool wide_result;
 };
 
 /*
@@ -185,7 +189,7 @@ public:
 
     // Helpers
     std::vector<macos_syscall_arg> get_arguments(json_object* json, const std::string& name, int16_t narg);
-    bool register_hook(const std::string& name, uint16_t number, bool mach, std::vector<macos_syscall_arg> args);
+    bool register_hook(const std::string& name, uint16_t number, bool mach, bool wide_result, std::vector<macos_syscall_arg> args);
     bool trap_table_entries(drakvuf_t drakvuf, bool mach);
 
     // Callbacks
@@ -193,6 +197,7 @@ public:
     static event_response_t sysret_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     event_response_t continued_cb(drakvuf_t drakvuf, drakvuf_trap_info_t* info);
     bool is_resumed(drakvuf_trap_info_t* info, addr_t return_address);
+    void print_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, const macos_pending_call& call, uint64_t returned);
     void expect_return(drakvuf_trap_info_t* info, const macos_syscall_data* params, addr_t return_address);
     bool watch_return(drakvuf_t drakvuf, drakvuf_trap_info_t* info, addr_t return_address);
 

@@ -153,6 +153,10 @@
  */
 #define MAX_DRAKVUF_VCPU 16
 
+/* The processes of a macOS guest whose children are followed in a run: the guest starts as many as it wants */
+#define MAX_FOLLOWED_PROCESSES 0x100000
+#define CONTEXT_FORK_TRAPS 2
+
 /*
  * The shadow pages a domain can have. Each is a page of host memory on top of the domain's own and stays
  * until drakvuf closes, and the guest decides how many pages get a breakpoint. 65536 pages are 256 MB.
@@ -290,11 +294,15 @@ struct drakvuf
     // list of processes to be intercepted
     bool enable_cr3_based_interception;
     GSList* context_switch_intercept_processes;
-    // the same list on a macOS guest: the PIDs it selects and their descendants, and the
-    // event that tells a vCPU is switching to another thread
+    // the same list on a macOS guest: the processes it selects and their descendants (PID -> unique ID),
+    // the unique IDs of all those followed so far, the thread pointers of their threads, the event that tells a vCPU
+    // is switching to another thread, and the breakpoints that show each process before it has a child or execs
     bool context_filter_only;
     GHashTable* context_followed;
+    GHashTable* context_followed_ids;
+    GHashTable* context_threads;
     vmi_event_t context_switch_event;
+    drakvuf_trap_t context_fork_traps[CONTEXT_FORK_TRAPS];
 
     // the path of the executable of each process of a macOS guest
     GHashTable* macos_path_cache;
@@ -470,6 +478,13 @@ int64_t drakvuf_get_current_process_userid(drakvuf_t drakvuf,
     drakvuf_trap_info_t* info);
 
 bool drakvuf_is_ignored_process(drakvuf_t drakvuf, vmi_pid_t pid);
+
+/* Whether the writes of CR3 select the view of a vCPU. On a macOS guest those of MSR_KERNEL_GS_BASE do. */
+static inline bool is_cr3_intercepted(drakvuf_t drakvuf)
+{
+    return drakvuf->enable_cr3_based_interception && drakvuf->os != VMI_OS_OSX;
+}
+
 bool drakvuf_context_filter_update(drakvuf_t drakvuf, const proc_data_priv_t* proc_data);
 
 #endif

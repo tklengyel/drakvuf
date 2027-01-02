@@ -134,7 +134,7 @@ struct macos_accept_data : PluginResult
  *   solisten                           listen()
  *   soacceptlock                       accept()
  *   sosend                             data sent to an explicit address (sendto() on a datagram
- *                                      socket), and every DNS question, whose name is decoded
+ *                                      socket), and the DNS questions sent over UDP, decoded
  * Local sockets (AF_UNIX) are reported with their path.
  */
 class macos_socketmon : public pluginex

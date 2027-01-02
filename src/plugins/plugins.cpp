@@ -169,7 +169,7 @@ int drakvuf_plugins::start(const drakvuf_plugin_t plugin_id,
 
         if ( !drakvuf_plugin_os_support[plugin_id][this->os] )
         {
-            // Intel PT tracing is experimental and Windows-only: say so when it was asked for on macOS
+            // Intel PT tracing is not for macOS guests: say so when it was asked for
             if ( PLUGIN_IPT == plugin_id && VMI_OS_OSX == this->os && options->ipt_dir )
                 fprintf(stderr, "Intel PT tracing (--ipt-dir) is not supported on macOS guests, the ipt plugin is not started\n");
             return 0;

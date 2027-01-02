@@ -114,6 +114,10 @@
 
 /* VM_MIN_KERNEL_ADDRESS of x86_64 xnu: every kernel pointer is above it. */
 #define MACOS_MIN_KERNEL_ADDRESS 0xffffff8000000000ULL
+#define MACOS_MAX_USER_ADDRESS 0x0000800000000000ULL
+/* <mach/shared_region.h>: where every process has the system libraries and their variables */
+#define MACOS_SHARED_REGION_BASE 0x00007ff800000000ULL
+#define MACOS_SHARED_REGION_SIZE 0x00000007fe000000ULL
 /* Bound on the walk of allproc, far above what a guest can hold. */
 #define MACOS_MAX_PROCESSES 0x10000
 /* Bound on the depth of a path. */
@@ -200,6 +204,19 @@ addr_t macos_get_current_thread(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
     return thread >= MACOS_MIN_KERNEL_ADDRESS ? thread : 0;
 }
 
+addr_t macos_get_thread_pointer(const x86_registers_t* regs)
+{
+    /* In the kernel the thread pointer of userspace is in the shadow GS */
+    return regs->gs_base >= MACOS_MIN_KERNEL_ADDRESS ? regs->shadow_gs : regs->gs_base;
+}
+
+bool macos_next_switch_is_seen(const x86_registers_t* regs)
+{
+    addr_t self = macos_get_thread_pointer(regs);
+
+    return self && (self < MACOS_SHARED_REGION_BASE || self - MACOS_SHARED_REGION_BASE >= MACOS_SHARED_REGION_SIZE);
+}
+
 addr_t macos_get_current_process(drakvuf_t drakvuf, drakvuf_trap_info_t* info)
 {
     /* current_proc(): thread->t_tro->tro_proc */
@@ -249,7 +266,8 @@ static bool macos_vnode_redirect(drakvuf_t drakvuf, addr_t vnode, uint32_t flags
     if ( flags & MACOS_VROOT )
     {
         addr_t mount = 0;
-        if ( !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
+        if ( !drakvuf->offsets[MACOS_VNODE_V_MOUNT] ||
+            !kernel_read_addr(drakvuf, vnode + drakvuf->offsets[MACOS_VNODE_V_MOUNT], &mount) || mount < MACOS_MIN_KERNEL_ADDRESS )
             return false;
         if ( !kernel_read_addr(drakvuf, mount + drakvuf->offsets[MACOS_MOUNT_MNT_VNODECOVERED], next) )
             return false;
@@ -389,7 +407,7 @@ static char* macos_get_process_path(drakvuf_t drakvuf, addr_t process_base)
     entry->vnode = vnode;
     entry->pid = pid;
     entry->path = g_strdup(path);
-    g_hash_table_replace(drakvuf->macos_path_cache, g_memdup2(&process_base, sizeof(process_base)), entry);
+    g_hash_table_replace(drakvuf->macos_path_cache, g_memdup_compat(&process_base, sizeof(process_base)), entry);
 
     return path;
 }
@@ -425,6 +443,16 @@ char* macos_get_current_process_name(drakvuf_t drakvuf, drakvuf_trap_info_t* inf
 bool macos_get_process_pid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* pid)
 {
     return kernel_read_32(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PID], (uint32_t*)pid);
+}
+
+bool macos_get_process_unique_ids(drakvuf_t drakvuf, addr_t process_base, uint64_t* id, uint64_t* parent_id)
+{
+    addr_t proc_ro = 0;
+
+    return kernel_read_addr(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PROC_RO], &proc_ro) &&
+        proc_ro >= MACOS_MIN_KERNEL_ADDRESS &&
+        kernel_read_64(drakvuf, proc_ro + drakvuf->offsets[MACOS_PROC_RO_P_UNIQUEID], id) &&
+        kernel_read_64(drakvuf, process_base + drakvuf->offsets[MACOS_PROC_P_PUNIQUEID], parent_id);
 }
 
 bool macos_get_process_ppid(drakvuf_t drakvuf, addr_t process_base, vmi_pid_t* ppid)
@@ -474,7 +502,7 @@ bool macos_get_process_data(drakvuf_t drakvuf, addr_t process_base, proc_data_pr
 
     if ( !macos_get_process_ppid(drakvuf, process_base, &proc_data->ppid) )
     {
-        PRINT_DEBUG("Failed to gather info for %s:%u\n", proc_data->name, proc_data->pid);
+        PRINT_DEBUG("Failed to gather info for %s:%d\n", proc_data->name ?: "(unknown)", proc_data->pid);
         return false;
     }
 
@@ -692,9 +720,12 @@ bool macos_get_current_process_environ(drakvuf_t drakvuf, drakvuf_trap_info_t* i
     for (int i = 0; i < argc && offset < size; i++)
         offset += strlen(strings + offset) + 1;
 
-    /* The environment ends where the strings for dyld start, the first of which is executable_path= */
+    /*
+     * The environment ends where the strings for dyld start, the first of which is pfz=. The padding
+     * between the two is there only when it is needed for their alignment.
+     */
     *environ = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    while (offset < size && strings[offset] && strncmp(strings + offset, "executable_path=", 16))
+    while (offset < size && strings[offset] && strncmp(strings + offset, "pfz=0x", 6))
     {
         gchar** var_kv = g_strsplit(strings + offset, "=", 2);
         if ( var_kv[0] )
@@ -925,7 +956,8 @@ static addr_t macho_export_to_va(drakvuf_t drakvuf, addr_t dtb, addr_t image, co
         return 0;
 
     uint64_t offset = 0;
-    if ( user_read(drakvuf, dtb, trie_addr, info.export_size, trie) && macho_trie_lookup(trie, info.export_size, symbol, &offset) )
+    if ( user_read(drakvuf, dtb, trie_addr, info.export_size, trie) && macho_trie_lookup(trie, info.export_size, symbol, &offset) &&
+        offset < MACOS_MAX_USER_ADDRESS && image + offset < MACOS_MAX_USER_ADDRESS )
         va = image + offset;
 
     g_free(trie);
@@ -1088,12 +1120,21 @@ bool set_os_macos(drakvuf_t drakvuf)
     if ( !drakvuf_get_kernel_struct_size(drakvuf, "proc", &drakvuf->sizes[MACOS_SIZE_PROC]) )
         return 0;
 
-    /* These are not at offset 0, so a missing one means the profile lacks the structure. */
-    if ( !drakvuf->offsets[MACOS_CPU_DATA_CPU_ACTIVE_THREAD] || !drakvuf->offsets[MACOS_THREAD_T_TRO] ||
-        !drakvuf->offsets[MACOS_THREAD_RO_TRO_PROC] || !drakvuf->offsets[MACOS_PROC_P_PID] )
+    /* These are not at offset 0, so a missing one means the profile lacks it. The others are checked where they are used. */
+    static const enum macos_offsets needed[] =
     {
-        PRINT_DEBUG("The profile lacks cpu_data, thread, thread_ro or proc members\n");
-        return 0;
+        MACOS_CPU_DATA_CPU_ACTIVE_THREAD, MACOS_THREAD_T_TRO, MACOS_THREAD_THREAD_ID, MACOS_THREAD_RO_TRO_PROC,
+        MACOS_PROC_P_PID, MACOS_PROC_P_PPID, MACOS_PROC_P_UID, MACOS_PROC_P_COMM, MACOS_PROC_P_NAME,
+        MACOS_PROC_P_ARGSLEN, MACOS_PROC_P_PROC_RO, MACOS_PROC_P_PUNIQUEID, MACOS_PROC_RO_P_UNIQUEID,
+        MACOS_TASK_MAP, MACOS_VM_MAP_PMAP, MACOS_PMAP_PM_CR3, MACOS_VNODE_V_FLAG, MACOS_MOUNT_MNT_VNODECOVERED
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(needed); i++)
+    {
+        if ( !drakvuf->offsets[needed[i]] )
+        {
+            PRINT_DEBUG("The profile lacks %s.%s\n", macos_offset_names[needed[i]][0], macos_offset_names[needed[i]][1]);
+            return 0;
+        }
     }
 
     drakvuf->osi.get_current_thread = macos_get_current_thread;
