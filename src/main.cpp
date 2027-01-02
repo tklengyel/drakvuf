@@ -276,7 +276,7 @@ static void print_usage()
         "\t --fileextractor-max-size-hash <size>\n"
         "\t                           Max file size (in MB) to calculate hash\n"
         "\t --fileextractor-max-size-extract <size>\n"
-        "\t                           Max file size (in MB) to extract\n"
+        "\t                           Max file size (in MB) to extract (by default 64 for macOS guests)\n"
         "\t --fileextractor-exclude-list <file name filter>\n"
         "\t                           File with list of file name regexps to exclude from extracting\n"
 #endif

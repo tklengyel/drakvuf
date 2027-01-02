@@ -150,6 +150,8 @@ sources += fileextractor/fileextractor.h
 sources += fileextractor/private.h
 sources += fileextractor/win.cpp
 sources += fileextractor/win.h
+sources += fileextractor/macos.cpp
+sources += fileextractor/macos.h
 endif
 
 if PLUGIN_OBJMON
