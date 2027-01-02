@@ -220,6 +220,7 @@ endif
 
 if get_option('plugin-memaccessmon')
     plugin_sources += 'memaccessmon/memaccessmon.cpp'
+    plugin_sources += 'memaccessmon/macos.cpp'
 
     config_h.set('ENABLE_PLUGIN_MEMACCESSMON', 1)
 endif

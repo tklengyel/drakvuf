@@ -109,11 +109,13 @@
 
 #include "plugins/plugins_ex.h"
 #include "private.h"
+#include "macos.h"
 
 class memaccessmon : public pluginex
 {
 public:
     memaccessmon(drakvuf_t drakvuf, output_format_t output);
+    virtual bool stop_impl() override;
 
     void print_result(mmvad_context* mmvad, drakvuf_trap_info_t* info, size_t bytes);
     mmvad_context* find_mmvad(drakvuf_t drakvuf, addr_t process, addr_t base_address, vmi_pid_t pid);
@@ -125,4 +127,6 @@ public:
     std::unique_ptr<libhook::SyscallHook> read_ex_hook;
 
     std::unordered_map<uint32_t, std::vector<mmvad_context>> vads;
+
+    std::unique_ptr<macos_memaccessmon> macos;
 };
