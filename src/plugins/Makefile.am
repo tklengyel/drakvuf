@@ -264,6 +264,8 @@ endif
 if PLUGIN_MEMDUMP
 sources += memdump/memdump.cpp
 sources += memdump/memdump.h
+sources += memdump/macos.cpp
+sources += memdump/macos.h
 sources += memdump/private.h
 sources += memdump/stack_util.cpp
 sources += memdump/userhook.cpp
